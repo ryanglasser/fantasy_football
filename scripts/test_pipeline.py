@@ -31,6 +31,7 @@ def main():
     with tempfile.TemporaryDirectory() as tmp:
         u.STATE=Path(tmp);meta={};u.fit(h,meta)
         assert meta['architecture']['networks']==1 and meta['architecture']['parameters']==14467
+        assert meta['architecture']['epochs']==100 and meta['architecture']['max_epochs']==100 and not meta['architecture']['early_stopping']
         games=pd.DataFrame([dict(season=2026,week=1,home_team='KC',away_team='BUF',kickoff=now+timedelta(days=1),home_score=np.nan,away_score=np.nan,game_id='future')]);roster=[dict(id=f'{p}-0',name=p,position=p,team='KC',espn=p) for p in u.POS]
         weekly.external_projections=lambda *args,**kwargs:{}
         expert.live_ranks=lambda *args,**kwargs:{}

@@ -379,8 +379,8 @@ def main():
     ap=argparse.ArgumentParser(); ap.add_argument('--mode',choices=['daily','refresh'],default='daily'); args=ap.parse_args()
     path=STATE/'meta.json'; meta=json.loads(path.read_text()) if path.exists() else {}
     required=['history.parquet','games.parquet','roster.json','gru.pt','metrics.json']
-    if args.mode=='daily' or meta.get('roster_schema')!=3 or meta.get('model_schema')!=4 or not all((STATE/x).exists() for x in required) or str(meta.get('trained',''))[:10]!=NOW.date().isoformat() and NOW.hour>=12:
-        h=refresh_daily(meta); games=pd.read_parquet(STATE/'games.parquet'); sy,w=weekly.target_week(games,NOW); fit(h[h.period<sy*100+w] if w is not None else h,meta); meta['model_schema']=4
+    if args.mode=='daily' or meta.get('roster_schema')!=3 or meta.get('model_schema')!=5 or not all((STATE/x).exists() for x in required) or str(meta.get('trained',''))[:10]!=NOW.date().isoformat() and NOW.hour>=12:
+        h=refresh_daily(meta); games=pd.read_parquet(STATE/'games.parquet'); sy,w=weekly.target_week(games,NOW); fit(h[h.period<sy*100+w] if w is not None else h,meta); meta['model_schema']=5
     else:
         h=pd.read_parquet(STATE/'history.parquet')
         try:

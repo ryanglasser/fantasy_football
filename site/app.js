@@ -95,7 +95,7 @@ function rankings(){
 }
 function architectureSummary(a){
  if(!a||a.kind!=='GRU')return '<small>GRU architecture will appear after retraining.</small>';
- return `<figure class="nn-figure"><figcaption><strong>Unified GRU + conservative expert gate</strong><span class="nn-positions">${['QB','RB','WR','TE'].map(p=>'<span class="nn-badge">'+p+'</span>').join('')}</span></figcaption><svg class="nn-diagram expert-diagram" viewBox="0 0 360 245" role="img" aria-label="Shared GRU, dense layers and bounded learned expert weighting with a shared external cap"><g fill="#e5f3e9" stroke="#42775b"><rect x="5" y="5" width="107" height="37" rx="6"/><rect x="126" y="5" width="107" height="37" rx="6"/><rect x="5" y="61" width="107" height="37" rx="6"/><rect x="126" y="61" width="107" height="37" rx="6"/><rect x="126" y="116" width="107" height="36" rx="6"/><rect x="244" y="116" width="111" height="36" rx="6"/><rect x="126" y="170" width="107" height="36" rx="6"/><rect x="5" y="170" width="107" height="36" rx="6"/><rect x="126" y="219" width="107" height="22" rx="6"/></g><g stroke="#42775b" fill="none" stroke-width="1.5"><path d="M112 23H126M180 42V61M112 79H126M180 98V116M180 152V170M244 134H233M112 188H126M180 206V219"/></g><g class="nn-count"><text x="58" y="19">${a.sequence_games} prior games</text><text x="58" y="32">${a.sequence_channels} channels/game</text><text x="180" y="19">GRU</text><text x="180" y="32">${a.recurrent_units} units</text><text x="58" y="75">Context</text><text x="58" y="88">${a.context_features} features</text><text x="180" y="75">Dense layers</text><text x="180" y="88">${a.dense.join(' → ')}</text><text x="180" y="130">Core GRU</text><text x="180" y="143">3 score outputs</text><text x="300" y="130">FantasyPros</text><text x="300" y="143">Rank / uncertainty</text><text x="180" y="183">Expert gate (16)</text><text x="180" y="196">Combined cap 20%</text><text x="58" y="183">Sleeper</text><text x="58" y="196">Shared budget</text><text x="180" y="233">Final 3 scores</text></g></svg><div class="nn-caption"><span>${Number(a.parameters).toLocaleString()} active parameters · MAE / AdamW</span><span>${a.epochs} core epochs / ${a.max_epochs||48} maximum · ${a.expert_enabled?(a.expert_epochs||20)+' expert epochs':'Core fallback'}</span></div><small class="nn-note">Expert corrections ≤ 2 points; both sources share the 20% limit. Missing sources never replace the core GRU.</small></figure>`;
+ return `<figure class="nn-figure"><figcaption><strong>Unified GRU + conservative expert gate</strong><span class="nn-positions">${['QB','RB','WR','TE'].map(p=>'<span class="nn-badge">'+p+'</span>').join('')}</span></figcaption><svg class="nn-diagram expert-diagram" viewBox="0 0 360 245" role="img" aria-label="Shared GRU, dense layers and bounded learned expert weighting with a shared external cap"><g fill="#e5f3e9" stroke="#42775b"><rect x="5" y="5" width="107" height="37" rx="6"/><rect x="126" y="5" width="107" height="37" rx="6"/><rect x="5" y="61" width="107" height="37" rx="6"/><rect x="126" y="61" width="107" height="37" rx="6"/><rect x="126" y="116" width="107" height="36" rx="6"/><rect x="244" y="116" width="111" height="36" rx="6"/><rect x="126" y="170" width="107" height="36" rx="6"/><rect x="5" y="170" width="107" height="36" rx="6"/><rect x="126" y="219" width="107" height="22" rx="6"/></g><g stroke="#42775b" fill="none" stroke-width="1.5"><path d="M112 23H126M180 42V61M112 79H126M180 98V116M180 152V170M244 134H233M112 188H126M180 206V219"/></g><g class="nn-count"><text x="58" y="19">${a.sequence_games} prior games</text><text x="58" y="32">${a.sequence_channels} channels/game</text><text x="180" y="19">GRU</text><text x="180" y="32">${a.recurrent_units} units</text><text x="58" y="75">Context</text><text x="58" y="88">${a.context_features} features</text><text x="180" y="75">Dense layers</text><text x="180" y="88">${a.dense.join(' → ')}</text><text x="180" y="130">Core GRU</text><text x="180" y="143">3 score outputs</text><text x="300" y="130">FantasyPros</text><text x="300" y="143">Rank / uncertainty</text><text x="180" y="183">Expert gate (16)</text><text x="180" y="196">Combined cap 20%</text><text x="58" y="183">Sleeper</text><text x="58" y="196">Shared budget</text><text x="180" y="233">Final 3 scores</text></g></svg><div class="nn-caption"><span>${Number(a.parameters).toLocaleString()} active parameters · MAE / AdamW</span><span>${a.epochs} core epochs · ${a.expert_enabled?(a.expert_epochs||20)+' expert epochs':'Core fallback'}</span></div><small class="nn-note">Expert corrections ≤ 2 points; both sources share the 20% limit. Missing sources never replace the core GRU.</small></figure>`;
 }
 function monitor(){let m=data.meta,e=data.evaluation;$('architecture').innerHTML=architectureSummary(m.architecture);let dates=[['Player statistics',m.stats_updated],['Neural network trained',m.trained],['Historical evaluation',m.evaluated],['Injury feed checked successfully',m.injuries_updated],['Predictions',m.predictions_updated],['Completed-game stats',m.actuals_updated||m.stats_updated],['External projections',m.external_updated]];$('timestamps').innerHTML=dates.map(([n,v])=>`<div class="time"><strong>${n}</strong>${esc(time(v))}</div>`).join('');$('metrics').innerHTML=`<p class="muted">Holdout: ${Math.floor(e.cutoff/100)} W${e.cutoff%100} through ${Math.floor(e.through/100)} W${e.through%100} · ${e.training_rows.toLocaleString()} training examples</p><table><thead><tr><th>Position</th><th>GRU MAE</th><th>Baseline MAE</th><th>Bias</th><th>Samples</th></tr></thead><tbody>${Object.entries(e.metrics).map(([p,v])=>{let z=v[fmt()];return `<tr><td>${esc(p)}</td><td>${num(z.neural_mae)}</td><td>${num(z.baseline_mae)}</td><td>${num(z.bias)}</td><td>${z.samples}</td></tr>`}).join('')}</tbody></table>`;}
 function externalMonitor(){
@@ -144,84 +144,4 @@ async function load(){
  }catch(e){if(id===requestId)$('notice').textContent='Could not load projections. Run the GitHub workflow (Daily) to publish the first dataset, or check your internet connection.';}
 }
 
-/* Direct manual dispatch. Only this fixed repository and GitHub API receive
-   authorization. Never persist credentials in web storage or logs. */
-const TRAIN_API='https://api.github.com/repos/ryanglasser/fantasy_football';
-const TRAIN_WEB='https://github.com/ryanglasser/fantasy_football/actions';
-let trainToken='',trainBusy=false,trainPending=null,trainTimer=null;
-const trainStatus=msg=>{$('train-status').textContent=msg;};
-const setTrainBusy=b=>{trainBusy=b;$('train').disabled=b;$('train').textContent=b?'Retraining…':'Retrain network';};
-const sleepTrain=ms=>new Promise(resolve=>setTimeout(resolve,ms));
-async function trainApi(path,options={}){
- const headers={'Accept':'application/vnd.github+json','X-GitHub-Api-Version':'2022-11-28',...options.headers};
- if(trainToken)headers.Authorization='Bearer '+trainToken;
- const r=await fetch(TRAIN_API+path,{...options,headers,cache:'no-store',redirect:'error',referrerPolicy:'no-referrer'});
- if(!r.ok){const e=new Error('GitHub returned '+r.status);e.status=r.status;e.retryAfter=r.headers.get('Retry-After');throw e;}
- return r.status===204?null:r.json();
-}
-function saveTrainPending(){try{if(trainPending)sessionStorage.setItem('glasserlabs-retrain-pending',JSON.stringify(trainPending));else sessionStorage.removeItem('glasserlabs-retrain-pending');}catch(e){}}
-function clearTrainAuth(){trainToken='';$('train-token').value='';$('train-forget').hidden=true;}
-function finishTrain(msg){trainPending=null;saveTrainPending();setTrainBusy(false);trainStatus(msg);}
-async function watchTrain(){
- if(!trainPending)return;
- const req=trainPending;
- if(Date.now()-req.started>3*3600000){finishTrain('Monitoring timed out. Check the linked GitHub run; no duplicate retraining was sent.');return;}
- let delay=trainToken?10000:65000;
- try{
-  if(!req.run){
-   const r=await trainApi('/actions/workflows/update.yml/runs?event=workflow_dispatch&branch=main&per_page=30');
-   const run=r.workflow_runs?.find(x=>x.display_title==='Site retrain '+req.id);
-   if(run){req.run=run.id;saveTrainPending();$('train-link').href=TRAIN_WEB+'/runs/'+req.run;}
-   else{trainStatus('Retraining requested · waiting for GitHub to register the run…');trainTimer=setTimeout(watchTrain,delay);return;}
-  }
-  const run=await trainApi('/actions/runs/'+req.run);
-  if(run.status!=='completed'){trainStatus('Retraining / publishing · '+String(run.status).replaceAll('_',' ')+' · this page will refresh after deployment.');}
-  else if(run.conclusion!=='success'){finishTrain('Retraining ended: '+run.conclusion+'. Existing projections remain available. See the GitHub run.');return;}
-  else{
-   // GitHub Pages may briefly serve the previous dataset even after success.
-   // Require the exact published run or a newer retraining, not just HTTP 200.
-   const r=await fetch('data.json?retrain='+Date.now(),{cache:'no-store'});
-   if(r.ok){const p=await r.json();
-    if(String(p.meta?.deployment_run_id)===String(req.run)||Date.parse(p.meta?.trained)>Date.parse(run.updated_at)){
-     finishTrain('Retraining and deployment successful · refreshing projections…');
-     await load();
-     trainStatus('Retraining complete. New projections loaded.');return;
-    }
-   }
-   trainStatus('Training and deployment succeeded · waiting for the updated website data…');
-   delay=5000;
-  }
- }catch(e){
-  if(e.status===401){clearTrainAuth();delay=65000;trainStatus('Authorization expired; continuing to monitor the public workflow.');}
-  else{delay=Math.max(15000,trainToken?15000:65000,Number(e.retryAfter||0)*1000);trainStatus('Monitoring temporarily unavailable. Retrying automatically; no duplicate run sent.');}
- }
- if(trainPending===req)trainTimer=setTimeout(watchTrain,delay);
-}
-async function startTrain(){
- if(trainBusy)return;
- if(!trainToken){$('train-auth').hidden=false;$('train-token').focus();return;}
- setTrainBusy(true);
- const id=globalThis.crypto?.randomUUID?crypto.randomUUID():Date.now()+'-'+Math.random().toString(36).slice(2);
- trainPending={id,started:Date.now(),run:null};saveTrainPending();
- trainStatus('Sending daily retraining request to GitHub…');
- try{
-  const r=await trainApi('/actions/workflows/update.yml/dispatches',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({ref:'main',inputs:{mode:'daily',request_id:id}})});
-  if(r?.workflow_run_id){trainPending.run=r.workflow_run_id;saveTrainPending();$('train-link').href=TRAIN_WEB+'/runs/'+trainPending.run;}
-  trainStatus('Retraining requested. Monitoring the exact run…');watchTrain();
- }catch(e){
-  if(e.status===401||e.status===403||e.status===404||e.status===422){clearTrainAuth();finishTrain('GitHub rejected the request ('+e.status+'). Check the token repository and Actions read/write permission.');}
-  else{trainStatus('Dispatch response uncertain; checking GitHub without resending the request.');watchTrain();}
- }
-}
-function initTrain(){
- $('train').addEventListener('click',startTrain);
- $('train-cancel').addEventListener('click',()=>{$('train-token').value='';$('train-auth').hidden=true;});
- $('train-forget').addEventListener('click',()=>{clearTrainAuth();trainStatus(trainBusy?'Authorization forgotten; monitoring continues.':'Authorization cleared.');});
- $('train-auth-form').addEventListener('submit',e=>{e.preventDefault();const token=$('train-token').value.trim();$('train-token').value='';
-  if(!token.startsWith('github_pat_')){trainStatus('Use a fine-grained GitHub personal access token.');return;}
-  trainToken=token;$('train-auth').hidden=true;$('train-forget').hidden=false;startTrain();
- });
- try{const p=JSON.parse(sessionStorage.getItem('glasserlabs-retrain-pending')||'null');if(p&&typeof p.id==='string'&&Number.isFinite(p.started)&&Date.now()-p.started<3*3600000){trainPending=p;setTrainBusy(true);if(p.run)$('train-link').href=TRAIN_WEB+'/runs/'+p.run;watchTrain();}}catch(e){}
-}
-
-initTrain();restore();wireSearch('a');wireSearch('b');for(const id of ['format','pos'])$(id).addEventListener('change',()=>{if(data)render();});$('filter').addEventListener('input',()=>{boardLimit=5;if(data)rankings()});$('board-more').addEventListener('click',()=>{boardLimit=boardLimit===5?100:5;if(data)rankings()});$('week-prev').addEventListener('click',()=>shiftWeek(-1));$('week-next').addEventListener('click',()=>shiftWeek(1));$('week-current').addEventListener('click',()=>{if(latest?.week)selectWeek(weekKey(latest));});$('reload').addEventListener('click',load);load();setInterval(load,5*60*1000);
+restore();wireSearch('a');wireSearch('b');for(const id of ['format','pos'])$(id).addEventListener('change',()=>{if(data)render();});$('filter').addEventListener('input',()=>{boardLimit=5;if(data)rankings()});$('board-more').addEventListener('click',()=>{boardLimit=boardLimit===5?100:5;if(data)rankings()});$('week-prev').addEventListener('click',()=>shiftWeek(-1));$('week-next').addEventListener('click',()=>shiftWeek(1));$('week-current').addEventListener('click',()=>{if(latest?.week)selectWeek(weekKey(latest));});$('reload').addEventListener('click',load);load();setInterval(load,5*60*1000);

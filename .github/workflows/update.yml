@@ -1,5 +1,4 @@
 name: Fantasy Football — Update and retrain
-run-name: ${{ inputs.request_id != '' && format('Site retrain {0}', inputs.request_id) || format('Fantasy Football · {0}', github.event_name) }}
 on:
   schedule:
     - cron: '17 0,3,6,9,15,18,21 * * *'
@@ -11,11 +10,6 @@ on:
         type: choice
         options: [daily, refresh]
         default: daily
-      request_id:
-        description: 'Optional website request identifier (leave blank for normal manual runs)'
-        type: string
-        required: false
-        default: ''
   push:
     branches: [main]
     paths: ['site/**', 'scripts/**', 'requirements.txt', '.github/workflows/update.yml']
