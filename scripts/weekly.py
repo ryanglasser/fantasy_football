@@ -79,7 +79,7 @@ def save_forecasts(state,archive,rows,season,week,now):
         if r.get('score_type')!='projected' or not r.get('kickoff') or pd.Timestamp(r['kickoff'])<=now:continue
         for f,s in r['scores'].items():
             if not math.isfinite(s.get('points',float('nan'))):continue
-            archive[f'{period}:{r["id"]}:{f}']={'period':period,'id':r['id'],'position':r['position'],'format':f,'own':s.get('own'),'external':s.get('external'),'blend':s['points'],'captured':now.isoformat(),'kickoff':r['kickoff'],'score':s}
+            archive[f'{period}:{r["id"]}:{f}']={'period':period,'id':r['id'],'position':r['position'],'team':r.get('team'),'format':f,'own':s.get('own'),'external':s.get('external'),'blend':s['points'],'captured':now.isoformat(),'kickoff':r['kickoff'],'score':s}
     archive={k:v for k,v in archive.items() if v['period']>=period-300}
     (state/'forecast_archive.json').write_text(json.dumps(archive,allow_nan=False,separators=(',',':')))
 def frozen_scores(archive,period,player_id,kickoff):
