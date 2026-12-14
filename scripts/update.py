@@ -34,7 +34,10 @@ def norm_team(t): return {'JAC':'JAX','WSH':'WAS','LA':'LAR','OAK':'LV','SD':'LA
 
 def read_stats(year):
     df=pd.read_parquet(io.BytesIO(fetch(f'{BASE}stats_player/stats_player_week_{year}.parquet').content))
-    required={'player_id','position','season','week','season_type','team','opponent_team',*STATS}
+    # nflverse renamed interceptions to passing_interceptions in the modern schema.
+    if 'interceptions' not in df.columns and 'passing_interceptions' in df.columns:
+        df=df.rename(columns={'passing_interceptions':'interceptions'})
+    required={'player_id','position','season','week','season_type','team','opponent_team','game_id',*STATS}
     if missing:=required-set(df.columns): raise ValueError(f'Missing stat columns: {missing}')
     df=df[df.position.isin(POS)&df.season_type.eq('REG')].copy()
     df=df.dropna(subset=['player_id','game_id','team','opponent_team']); df[STATS]=df[STATS].fillna(0)
