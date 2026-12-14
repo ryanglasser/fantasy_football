@@ -188,12 +188,55 @@ def refresh_injuries(meta):
         print('Injury feed failed:',e); meta['injury_warning']='Injury feed unavailable; prior reports may be stale.'
     return json.loads((STATE/'injuries.json').read_text()) if (STATE/'injuries.json').exists() else {}
 
+def unavailable_status(status):
+    # Explicit roster/injury codes only; do not turn an unknown designation
+    # or a missing injury report into a confirmed absence.
+    import re
+    s=re.sub(r'[^a-z0-9]+',' ',str(status or '').lower()).strip()
+    return s in {'out','o','ir','ir r','ir dfr','injured reserve','reserve injured','reserve injured designated for return','injured reserve designated for return','reserve injured returned to practice','suspended','sus','physically unable to perform','pup','reserve pup','reserve physically unable to perform','non football injury','non football illness','nfi','reserve nfi','reserve non football injury','reserve non football illness','inactive','inact','ineligible','reserve suspended','did not play','dnp'}
+
 def injury_factor(status):
-    s=status.lower().strip()
-    if s in ['out','injured reserve','ir','suspended','physically unable to perform','pup','non-football injury','reserve/injured']: return 0
-    if s=='doubtful': return .25
-    if s=='questionable': return .85
+    if unavailable_status(status):return 0
+    s=str(status).lower().strip()
+    if s=='doubtful':return .25
+    if s=='questionable':return .85
     return 1
+
+def availability_feed(roster,season,week,meta):
+    """Refresh independent public reserve/availability evidence for this week.
+    Match by stable ID and team. Do not treat absent entries as healthy."""
+    by_id={r['id']:r for r in roster};by_sid={r.get('sleeper_id'):r for r in roster if r.get('sleeper_id')}
+    out={};sources=[];notes=[]
+    def put(r,status,source,team):
+        if not r or not team or norm_team(team)!=r['team'] or not unavailable_status(status):return
+        # Multiple sources agree on absence; retain the strongest explicit designation.
+        out[r['id']]={'status':str(status),'source':source,'date':timestamp()}
+    try:
+        payload=fetch('https://api.sleeper.app/v1/players/nfl').json()
+        if not isinstance(payload,dict) or len(payload)<100:raise ValueError('Invalid Sleeper roster')
+        for sid,a in payload.items():
+            if not isinstance(a,dict):continue
+            r=by_id.get(clean(a.get('gsis_id'))) or by_sid.get(str(sid))
+            for status in (a.get('status'),a.get('injury_status')):
+                put(r,status,'Sleeper roster/injury status',a.get('team'))
+        sources.append('Sleeper')
+    except Exception as e:notes.append('Sleeper availability: '+str(e))
+    try:
+        w=pd.read_parquet(io.BytesIO(fetch(f'{BASE}weekly_rosters/roster_weekly_{season}.parquet').content))
+        if not {'week','gsis_id','team'}.issubset(w.columns):raise ValueError('Invalid weekly roster schema')
+        if 'game_type' in w:w=w[w.game_type.eq('REG')]
+        w=w[w.week.eq(week)]
+        if w.empty:raise ValueError('No roster for target week')
+        for a in w.to_dict('records'):
+            r=by_id.get(clean(a.get('gsis_id')))
+            for key in ('status','status_description','roster_status','injury_status'):
+                put(r,clean(a.get(key)),'nflverse target-week roster',a.get('team'))
+        sources.append('nflverse weekly roster')
+    except Exception as e:notes.append('Weekly roster availability: '+str(e))
+    meta['availability_sources']=sources;meta['availability_count']=len(out)
+    meta['availability_warning']='; '.join(notes) if notes else None
+    print('Availability sources:',sources,'confirmed unavailable:',len(out),'Puka Nacua:',out.get('00-0039075'),flush=True)
+    return out
 
 def projections(h,games,roster,injuries,meta,target=None,view='current',archive=None):
     import gru, expert
@@ -215,6 +258,8 @@ def projections(h,games,roster,injuries,meta,target=None,view='current',archive=
     if view=='current': meta['external_accuracy']=accuracy
     ranks=expert.live_ranks(games,roster,season,week,meta) if view=='current' else {}
     gate=expert.load(STATE) if view=='current' else None
+    availability=availability_feed(roster,season,week,meta) if view=='current' else {}
+    recorded_games=set(h.loc[h.period==period,'game_id'].astype(str))
     def add_matchup(record,game,p):
         if not game:return
         row,opp,home=game
@@ -246,7 +291,10 @@ def projections(h,games,roster,injuries,meta,target=None,view='current',archive=
             reconstruct[p].append((record,feature_row(hist,game,p)))
     for r in roster:
         p=r['position']; t=r['team']; id=r['id']; game=team_games.get(t); hist=histories.get(id)
-        injury=injuries.get(r['espn']) if view=='current' else None; status=injury['status'] if injury else ('Not listed' if view=='current' and r['espn'] and meta.get('injuries_updated') and not meta.get('injury_warning') else 'Unknown')
+        injury=injuries.get(r['espn']) if view=='current' else None
+        evidence=availability.get(id)
+        if evidence and (not injury or not unavailable_status(injury['status'])):injury=evidence
+        status=injury['status'] if injury else ('Not listed — availability not confirmed' if view=='current' and r['espn'] and meta.get('injuries_updated') and not meta.get('injury_warning') else 'Unknown')
         record={'id':id,'name':r['name'],'team':t,'position':p,'opponent':game[1] if game else None,'kickoff':game[0].kickoff.isoformat() if game and pd.notna(game[0].kickoff) else None,'injury':status,'injury_date':injury['date'] if injury else None,'status':'Ready','scores':{},'stats':{},'history':[]}
         rows.append(record)
         record['week']=week; record['score_type']='unavailable'
@@ -259,6 +307,7 @@ def projections(h,games,roster,injuries,meta,target=None,view='current',archive=
             record['stats']={s:round(float(hist.tail(3)[s].mean()),2) for s in STATS}; record['season_stats']={s:round(float(hist[hist.season==season][s].mean()),2) for s in STATS} if (hist.season==season).any() else {}
             record['history']=[{'season':int(x.season),'week':int(x.week),'standard':float(x.fantasy_points),'half':float((x.fantasy_points+x.fantasy_points_ppr)/2),'ppr':float(x.fantasy_points_ppr)} for x in hist.tail(8).itertuples()]
         record['roster_source']=r.get('source','')
+        record['availability_source']=injury.get('source','ESPN injury report') if injury else None
         if id in actuals:
             a=actuals[id]; record['team']=a.team; record['opponent']=a.opponent_team;
             for key in ['def_allowed','def_allowed_games','expected_score']: record.pop(key,None)
@@ -268,13 +317,34 @@ def projections(h,games,roster,injuries,meta,target=None,view='current',archive=
             record['score_type']='actual'; record['status']='Final / actual points'; record['scores']={f:{'points':round(float(v),2),'model':'actual'} for f,v in zip(FORMATS,[a.fantasy_points,(a.fantasy_points+a.fantasy_points_ppr)/2,a.fantasy_points_ppr])}
             queue_reconstruction(record,hist,team_games.get(a.team),p)
             continue
+        # Actual recorded performance takes priority over later injury reports.
+        # Explicit absence overrides every model and source, before or after kickoff.
+        if game and unavailable_status(status):
+            record['confirmed_unavailable']=True;record['status']='Reported unavailable — '+status
+            record['score_type']='unavailable'
+            record['scores']={f:{'points':0.,'model':'Unavailable — no expected playing time','external_weight':0.,'fantasypros_weight':0.,'sleeper_weight':0.} for f in FORMATS}
+            record['external']={}
+            # Preserve genuinely saved forecasts for auditing, never create one.
+            continue
         if not r.get('team_verified',True):
             if r.get('source')!='stats' or r.get('last_period',0)//100!=season or period-r.get('last_period',0)>3:
                 record['status']='Current team unconfirmed'; continue
             record['status']='Team inferred from recent game'
         if not game: record['status']='Bye / no scheduled game'; continue
         if pd.isna(game[0].kickoff) or game[0].kickoff<=NOW:
-            record['status']='No recorded player-game stats' if view=='historical' else ('Game locked — final player stats pending' if pd.notna(game[0].home_score) and pd.notna(game[0].away_score) else 'Game started / in progress'); record['score_type']='pending'; record['scores']=record['pregame_scores']; queue_reconstruction(record,hist,game,p); continue
+            final=pd.notna(game[0].home_score) and pd.notna(game[0].away_score)
+            recorded=str(game[0].game_id) in recorded_games
+            record['score_type']='pending'
+            if final and recorded:
+                record['status']='Final — no recorded player stats; participation unconfirmed'
+                record['no_recorded_stats']=True
+                record['scores']={}
+            else:
+                record['status']='Game locked — player stats pending' if final else 'Game started / in progress'
+                record['scores']=record['pregame_scores']
+            # Never reconstruct a hypothetical score for a player with no
+            # recorded appearance after kickoff. Keep real archived forecasts.
+            continue
         if hist is None or hist.empty:
             record['status']='Insufficient GRU history — outside forecast reference only'
             continue
@@ -331,6 +401,7 @@ def projections(h,games,roster,injuries,meta,target=None,view='current',archive=
         scored=[s for r in rows if r.get('score_type')=='projected' for s in r['scores'].values() if s.get('expert_version')]
         meta['expert_live']={'scores':len(scored),'mean_weight':float(np.mean([s['external_weight'] for s in scored])) if scored else 0.,'max_weight':max([s['external_weight'] for s in scored],default=0.),'max_adjustment':max([abs(s['external_adjustment']) for s in scored],default=0.)}
         print('External influence audit:',meta['expert_live'],flush=True)
+    print('Availability audit:',{'unavailable':sum(bool(r.get('confirmed_unavailable')) for r in rows),'final_without_stats':sum(bool(r.get('no_recorded_stats')) for r in rows),'Puka Nacua':[(r['status'],r['scores']) for r in rows if r['id']=='00-0039075']},flush=True)
     print('Score audit:',{'actual':sum(r.get('score_type')=='actual' for r in rows),'locked':sum(r.get('score_type')=='pending' for r in rows),'saved_pregame':sum(any(not s.get('reconstructed') for s in r.get('pregame_scores',{}).values()) for r in rows),'reconstructed':sum(any(s.get('reconstructed') for s in r.get('pregame_scores',{}).values()) for r in rows)})
     return sorted(rows,key=lambda r:r['name'].lower()),season,week
 

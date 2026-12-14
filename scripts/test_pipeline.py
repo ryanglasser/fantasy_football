@@ -41,11 +41,24 @@ def main():
         assert np.allclose(gru.predict(selected,sc0,s[va],x_arr[va]),gru.predict(replay,sc1,s[va],x_arr[va]),atol=1e-5)
         games=pd.DataFrame([dict(season=2026,week=1,home_team='KC',away_team='BUF',kickoff=now+timedelta(days=1),home_score=np.nan,away_score=np.nan,game_id='future')]);roster=[dict(id=f'{p}-0',name=p,position=p,team='KC',espn=p) for p in u.POS]
         weekly.external_projections=lambda *args,**kwargs:{}
+        u.availability_feed=lambda *args,**kwargs:{'WR-0':{'status':'IR','source':'Sleeper roster/injury status','date':'2026-01-01'}}
         expert.live_ranks=lambda *args,**kwargs:{}
         data,season,week=u.projections(h,games,roster,{'RB':{'status':'Out','date':'2026-01-01'}},meta,target=(2026,1))
         assert len(data)==4 and next(x for x in data if x['position']=='RB')['scores']['ppr']['points']==0
-        assert all(set(x['scores'])==set(u.FORMATS) and x['scores']['ppr']['model']=='GRU' for x in data)
-        assert len(weekly.load_archive(u.STATE))==12
+        assert all(set(x['scores'])==set(u.FORMATS) for x in data)
+        for p in ('WR','RB'):
+            r=next(x for x in data if x['position']==p);assert r['confirmed_unavailable'] and all(v['points']==0 for v in r['scores'].values())
+        assert len(weekly.load_archive(u.STATE))==6
+        # A completed game without a recorded player appearance must not
+        # generate a synthetic pregame projection; actual stats win over IR.
+        locked_games=games.copy();locked_games['kickoff']=now-timedelta(days=1);locked_games['home_score']=24;locked_games['away_score']=17
+        actual_row=h.iloc[0].copy();actual_row['period']=202601;actual_row['season']=2026;actual_row['week']=1;actual_row['game_id']='future';actual_row['kickoff']=locked_games.iloc[0].kickoff
+        h2=pd.concat([h,pd.DataFrame([actual_row])],ignore_index=True)
+        locked_rows,_,_=u.projections(h2,locked_games,roster,{},meta,target=(2026,1),archive={})
+        assert next(r for r in locked_rows if r['position']=='QB')['score_type']=='actual'
+        assert next(r for r in locked_rows if r['position']=='WR')['confirmed_unavailable']
+        for p in ('RB','TE'):
+            r=next(x for x in locked_rows if x['position']==p);assert r['no_recorded_stats'] and not r['scores'] and not r['pregame_scores']
         past=h[h.week<18];target=h[h.week==18].iloc[0];game=type('Game',(),target.to_dict())()
         net,sc=gru.load(u.STATE/'gru.pt')
         result=gru.forecast(net,sc,past,[(target.player_id,target.team,target.position,game,target.opponent_team,target.home)],int(target.period))
