@@ -13,3 +13,5 @@ nflverse stats/schedules (current and previous five seasons), Sleeper roster/ext
 
 ## Layout
 scripts/update.py data and publication; scripts/gru.py model and features; scripts/expert.py bounded expert head, calibration and feed; scripts/weekly.py matchup and archive; scripts/test_pipeline.py regression; site/ static website; .github/workflows/update.yml deployment.
+
+The green comparison outline indicates the higher model projection (saved pregame projection for completed players), not current lineup eligibility or actual-score winner. A separate lock warning identifies when the preferred player's game has started or finished, with the available alternative if one exists. Unavailable players and unconfirmed appearances never receive a preference. Historical comparisons are labeled and are not actionable.
