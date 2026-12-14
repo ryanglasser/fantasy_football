@@ -44,7 +44,8 @@ def read_stats(year):
     df['team']=df.team.map(norm_team); df['opponent_team']=df.opponent_team.map(norm_team)
     df['period']=df.season*100+df.week
     if df.duplicated(['player_id','period']).any(): raise ValueError('Duplicate player-week rows; check upstream schema')
-    return df[['player_id','position','team','opponent_team','game_id','season','week','period']+STATS]
+    df['display_name']=df['player_display_name'] if 'player_display_name' in df else (df['player_name'] if 'player_name' in df else '')
+    return df[['player_id','position','team','opponent_team','game_id','season','week','period','display_name']+STATS]
 
 def refresh_daily(meta):
     # NFL seasons extend into January; do not assume January belongs to a new season.
@@ -69,18 +70,82 @@ def refresh_daily(meta):
     all_stats=all_stats[all_stats.home_score.notna()&all_stats.away_score.notna()&(all_stats.kickoff<NOW)].copy()
     all_stats['home']=(all_stats.team==all_stats.home_team).astype(int)
     all_stats.sort_values(['period','player_id']).to_parquet(STATE/'history.parquet',index=False)
-    # Respect Sleeper's once-daily request even for manual retraining.
-    if not (STATE/'roster.json').exists() or str(meta.get('roster_updated',''))[:10]!=NOW.date().isoformat():
-        roster=fetch('https://api.sleeper.app/v1/players/nfl').json()
-        records=[]
-        for p in roster.values():
-            if p.get('position') not in POS or not p.get('team') or not p.get('active'): continue
-            if not p.get('gsis_id'): continue
-            records.append({'id':str(p['gsis_id']),'espn':str(p.get('espn_id') or ''),'name':p.get('full_name') or ' '.join([p.get('first_name') or '',p.get('last_name') or '']).strip(),'team':norm_team(p['team']),'position':p['position']})
-        if len(records)<100: raise ValueError('Unexpectedly small Sleeper roster')
-        write_json(STATE/'roster.json',records); meta['roster_updated']=timestamp()
+    # A roster is the union of independent sources, not the intersection of IDs.
+    if not (STATE/'roster.json').exists() or meta.get('roster_schema')!=2 or str(meta.get('roster_updated',''))[:10]!=NOW.date().isoformat():
+        sources={}; notes=[]
+        for tag,url in [('nflverse',f'{BASE}rosters/roster_{season}.parquet'),('weekly',f'{BASE}weekly_rosters/roster_weekly_{season}.parquet')]:
+            try:
+                df=pd.read_parquet(io.BytesIO(fetch(url).content))
+                if tag=='weekly' and 'week' in df:
+                    if 'game_type' in df and df.game_type.eq('REG').any(): df=df[df.game_type.eq('REG')]
+                    df=df[df.week==df.week.max()]
+                if not {'position','team','full_name','gsis_id'}.issubset(df.columns): raise ValueError('Unexpected roster columns')
+                sources[tag]=df.to_dict('records')
+            except Exception as e: notes.append(f'{tag}: {e}')
+        try: sources['sleeper']=list(fetch('https://api.sleeper.app/v1/players/nfl').json().values())
+        except Exception as e: notes.append(f'Sleeper: {e}')
+        current=all_stats[all_stats.season==season].sort_values('period')
+        records=merge_rosters(current,sources)
+        if len(records)<100: raise ValueError(f'Unexpectedly small combined roster: {len(records)}')
+        write_json(STATE/'roster.json',records)
+        meta['roster_updated']=timestamp(); meta['roster_schema']=2; meta['roster_counts']={p:sum(r['position']==p for r in records) for p in POS}; meta['roster_warning']='; '.join(notes) if notes else None
+        print('Roster sources:',{k:len(v) for k,v in sources.items()},'combined:',meta['roster_counts'])
+        print('Roster audit: Rome Odunze:',[(r['name'],r['source'],r['team']) for r in records if 'odunze' in r['name'].lower()])
     meta['stats_updated']=timestamp()
     return all_stats
+
+def clean(v):
+    if v is None or pd.isna(v): return ''
+    s=str(v).strip()
+    return s[:-2] if s.endswith('.0') and s[:-2].isdigit() else s
+
+def name_key(name,pos):
+    import re, unicodedata
+    n=unicodedata.normalize('NFKD',name).encode('ascii','ignore').decode().lower()
+    n=re.sub(r'[^a-z0-9]','',n)
+    return (n,pos)
+
+def merge_rosters(current,sources):
+    records={}; by_espn={}; by_name={}
+    def index(r):
+        if r['espn']: by_espn.setdefault(r['espn'],set()).add(r['id'])
+        by_name.setdefault(name_key(r['name'],r['position']),set()).add(r['id'])
+    def add(p,source):
+        pos=clean(p.get('position'))
+        if pos=='FB': pos='RB'
+        if pos not in POS: return
+        name=clean(p.get('full_name')) or clean(p.get('display_name')) or ' '.join(filter(None,[clean(p.get('first_name')),clean(p.get('last_name'))]))
+        if not name:return
+        gsis=clean(p.get('gsis_id')) or clean(p.get('player_id') if source=='stats' else None)
+        espn=clean(p.get('espn_id')); team=norm_team(clean(p.get('team'))) if clean(p.get('team')) else ''
+        status=clean(p.get('status')); sid=clean(p.get('player_id')) if source=='sleeper' else ''
+        if source=='sleeper' and not team and not p.get('active') and not gsis in records and not by_espn.get(espn):return
+        key=gsis
+        if not key:
+            candidates=by_espn.get(espn,set()) if espn else set()
+            if len(candidates)!=1:candidates=by_name.get(name_key(name,pos),set())
+            if len(candidates)==1:key=next(iter(candidates))
+        if not key:
+            key=('espn:'+espn if espn else 'sleeper:'+sid if sid else 'roster:'+name_key(name,pos)[0]+':'+pos)
+        # Only verified IDs are used to join stats. Missing IDs remain searchable.
+        old=records.get(key)
+        inactive=status.upper() in {'CUT','RET','INA','UFA','FA','TRD','WA','WAV','RELEASED','RETIRED','FREE AGENT'}
+        if source=='stats':
+            # Historical team is an inference, never a confirmed current roster.
+            r={'id':key,'name':name,'position':pos,'team':team,'espn':espn,'source':source,'team_verified':False,'roster_status':'','last_period':int(p.get('period',0))}
+        else:
+            if old and not team:team=old['team']
+            r={'id':key,'name':name,'position':pos,'team':team,'espn':espn or (old['espn'] if old else ''),'source':source,'team_verified':bool(team) and not inactive,'roster_status':status,'last_period':old.get('last_period',0) if old else 0}
+            if old and old['team_verified'] and source=='sleeper' and not clean(p.get('team')):
+                r={**old,'espn':espn or old['espn']}
+            if inactive:r['team']='';r['team_verified']=False
+        records[key]=r;index(r)
+    if 'display_name' in current:
+        for p in current.drop_duplicates('player_id',keep='last').to_dict('records'):add(p,'stats')
+    for source in ['nflverse','weekly','sleeper']:
+        for p in sources.get(source,[]):add(p,source)
+    # Preserve players with unconfirmed teams, injured players and rookies.
+    return sorted(records.values(),key=lambda p:p['name'].lower())
 
 def defense_table(h):
     # Prior-week positional fantasy points allowed per team game, never target-week outcomes.
@@ -151,7 +216,8 @@ def injury_factor(status):
 def projections(h,games,roster,injuries,meta):
     models=joblib.load(STATE/'models.joblib'); evaluation=json.loads((STATE/'metrics.json').read_text()); table=defense_table(h)
     upcoming=games[games.kickoff>NOW].sort_values('kickoff')
-    if upcoming.empty: return [],None,None
+    if upcoming.empty:
+        return [{'id':r['id'],'name':r['name'],'position':r['position'],'team':r['team'],'injury':'Unknown','status':'No upcoming regular-season game','scores':{},'stats':{},'history':[]} for r in roster],None,None
     first=upcoming.iloc[0]; season=int(first.season); week=int(first.week); period=season*100+week
     current=games[(games.season==season)&(games.week==week)]
     # Exclude target-week results from all projection inputs, even on Sunday.
@@ -166,6 +232,11 @@ def projections(h,games,roster,injuries,meta):
         if hist is not None and len(hist):
             record['stats']={s:round(float(hist.tail(3)[s].mean()),2) for s in STATS}; record['season_stats']={s:round(float(hist[hist.season==season][s].mean()),2) for s in STATS} if (hist.season==season).any() else {}
             record['history']=[{'season':int(x.season),'week':int(x.week),'standard':float(x.fantasy_points),'half':float((x.fantasy_points+x.fantasy_points_ppr)/2),'ppr':float(x.fantasy_points_ppr)} for x in hist.tail(8).itertuples()]
+        record['roster_source']=r.get('source','')
+        if not r.get('team_verified',True):
+            if r.get('source')!='stats' or r.get('last_period',0)//100!=season or period-r.get('last_period',0)>3:
+                record['status']='Current team unconfirmed'; continue
+            record['status']='Team inferred from recent game'
         if not game: record['status']='Bye / no scheduled game'; continue
         if pd.isna(game[0].kickoff) or game[0].kickoff<=NOW: record['status']='Game started / locked'; continue
         if hist is None or hist.empty: record['status']='Insufficient history'; continue
@@ -187,7 +258,7 @@ def main():
     ap=argparse.ArgumentParser(); ap.add_argument('--mode',choices=['daily','refresh'],default='daily'); args=ap.parse_args()
     path=STATE/'meta.json'; meta=json.loads(path.read_text()) if path.exists() else {}
     required=['history.parquet','games.parquet','roster.json','models.joblib','metrics.json']
-    if args.mode=='daily' or not all((STATE/x).exists() for x in required) or str(meta.get('trained',''))[:10]!=NOW.date().isoformat() and NOW.hour>=12:
+    if args.mode=='daily' or meta.get('roster_schema')!=2 or not all((STATE/x).exists() for x in required) or str(meta.get('trained',''))[:10]!=NOW.date().isoformat() and NOW.hour>=12:
         h=refresh_daily(meta); fit(h,meta)
     else: h=pd.read_parquet(STATE/'history.parquet')
     injuries=refresh_injuries(meta); games=pd.read_parquet(STATE/'games.parquet'); roster=json.loads((STATE/'roster.json').read_text())
