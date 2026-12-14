@@ -13,3 +13,6 @@ nflverse stats/schedules (current and previous five seasons), Sleeper roster/ext
 
 ## Layout
 scripts/update.py data and publication; scripts/gru.py model and features; scripts/expert.py bounded expert head, calibration and feed; scripts/weekly.py matchup and archive; scripts/test_pipeline.py regression; site/ static website; .github/workflows/update.yml deployment.
+
+## Manual retraining from the website
+The Retrain network button dispatches the daily workflow and polls its exact request ID until Pages deploys. After the matching new dataset is available, the page refreshes its content in place. Authorization uses a short-lived fine-grained GitHub personal access token scoped to this repository with Actions read/write only (metadata read is automatic). Enter it only on the site's password field, never in chat or the repository. Credential is kept in page memory only; it is not persisted. Nonsecret pending run IDs may be stored in sessionStorage to resume monitoring after reload. No proxy, paid hosting or exposed shared token. Public visitors without permission cannot dispatch. Revoke the token in GitHub settings when no longer needed.

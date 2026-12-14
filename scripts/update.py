@@ -395,7 +395,9 @@ def main():
     # Preserve historical forecasts; discard obsolete benchmark/model cache only.
     for pattern in ('models.joblib','benchmark.json','phase2.json','phase3.json','phase3-*.parquet','ranking-feature-report.json','external-gru-report.json'):
         for old in STATE.glob(pattern):old.unlink(missing_ok=True)
-    rows,season,week=projections(h,games,roster,injuries,meta); meta['predictions_updated']=timestamp(); write_json(path,meta)
+    rows,season,week=projections(h,games,roster,injuries,meta); meta['predictions_updated']=timestamp()
+    meta['deployment_run_id']=os.environ.get('GITHUB_RUN_ID',''); meta['deployment_run_attempt']=os.environ.get('GITHUB_RUN_ATTEMPT','')
+    write_json(path,meta)
     weeks=publish_weeks(h,games,roster,meta,season,week,rows)
     write_json(SITE/'data.json',{'season':season,'week':week,'weeks':weeks,'players':rows,'meta':meta,'evaluation':json.loads((STATE/'metrics.json').read_text()),'repository':os.environ.get('GITHUB_REPOSITORY','')})
     print(f'Published {len(rows)} players, season {season}, week {week}')

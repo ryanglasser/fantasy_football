@@ -146,7 +146,7 @@ def fit(h,state,meta):
     u.write_json(state/'metrics.json',{'cutoff':int(cutoff),'through':int(weeks[-1]),'training_rows':len(d),'metrics':metrics})
     import expert
     expert.fit(d,s,x,y,state,meta)
-    meta['architecture'].update(expert_hidden=16,expert_inputs=21,expert_outputs=6,expert_parameters=454,expert_enabled=bool(meta['expert_training']['enabled']),external_cap=.20,external_points_cap=2.)
+    meta['architecture'].update(max_epochs=48,early_stop_patience=7,expert_epochs=20 if meta['expert_training']['enabled'] else 0,expert_hidden=16,expert_inputs=21,expert_outputs=6,expert_parameters=454,expert_enabled=bool(meta['expert_training']['enabled']),external_cap=.20,external_points_cap=2.)
     meta['architecture']['parameters']+=454 if meta['architecture']['expert_enabled'] else 0
     print('Production GRU architecture:',meta['architecture'],flush=True)
 

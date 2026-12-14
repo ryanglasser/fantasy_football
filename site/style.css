@@ -15,3 +15,5 @@
 
 
 .nn-diagram.expert-diagram{max-height:340px}
+
+.train-status:empty{display:none}.train-status{margin:8px 0}.train-auth{border:1px solid var(--line);border-radius:10px;padding:12px;margin:10px 0}.train-auth[hidden],#train-forget[hidden]{display:none}.train-auth input{width:100%;margin:6px 0}.train-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap}#train-forget{font-size:11px;padding:3px 8px;margin-left:8px}
