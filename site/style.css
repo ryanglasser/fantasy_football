@@ -13,4 +13,3 @@
 
 .week-nav{display:flex;align-items:center;gap:6px;flex-wrap:wrap;justify-content:flex-end}.week-nav button{min-height:36px;padding:4px 11px;background:#244739;border-color:#567564;color:#fff;font-size:22px}.week-nav button:disabled{opacity:.35;cursor:default}.week-nav .tag{min-width:114px;text-align:center;white-space:nowrap}.week-nav .week-current{font-size:11px;min-height:30px}.week-current[hidden]{display:none}.week-note:empty{display:none}.week-note{margin:6px 0 10px}@media(max-width:520px){.week-nav{justify-content:flex-start}}
 
-.benchmark{margin:12px 0;padding:10px;border:1px solid var(--line);border-radius:10px}.benchmark summary{font-size:13px;font-weight:700;cursor:pointer}.benchmark th,.benchmark td{white-space:nowrap}.benchmark .tablewrap{margin:6px 0}

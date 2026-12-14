@@ -97,6 +97,7 @@ def frozen_scores(archive,period,player_id,kickoff):
 def evaluate_archive(archive,h):
     actual={(int(r.period),str(r.player_id)):r for r in h.itertuples()}; groups={}
     for r in archive.values():
+        if not str((r.get('score') or {}).get('model','')).startswith('GRU'):continue
         a=actual.get((r['period'],r['id']))
         if a is None or r.get('external') is None or r.get('own') is None:continue
         f=r['format'];y=float(a.fantasy_points if f=='standard' else a.fantasy_points_ppr if f=='ppr' else (a.fantasy_points+a.fantasy_points_ppr)/2)

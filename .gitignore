@@ -2,3 +2,4 @@
 __pycache__/
 site/data.json
 .venv/
+site/weeks/
