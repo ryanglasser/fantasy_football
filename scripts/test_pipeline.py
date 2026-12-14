@@ -44,10 +44,10 @@ def main():
         u.availability_feed=lambda *args,**kwargs:{'WR-0':{'status':'IR','source':'Sleeper roster/injury status','date':'2026-01-01'}}
         expert.live_ranks=lambda *args,**kwargs:{}
         data,season,week=u.projections(h,games,roster,{'RB':{'status':'Out','date':'2026-01-01'}},meta,target=(2026,1))
-        assert len(data)==4 and next(x for x in data if x['position']=='RB')['scores']['ppr']['points']==0
-        assert all(set(x['scores'])==set(u.FORMATS) for x in data)
+        assert len(data)==4 and not next(x for x in data if x['position']=='RB')['scores']
+        assert all(set(x['scores'])==set(u.FORMATS) for x in data if not x.get('confirmed_unavailable'))
         for p in ('WR','RB'):
-            r=next(x for x in data if x['position']==p);assert r['confirmed_unavailable'] and all(v['points']==0 for v in r['scores'].values())
+            r=next(x for x in data if x['position']==p);assert r['confirmed_unavailable'] and not r['scores'] and r['score_type']=='unavailable'
         assert len(weekly.load_archive(u.STATE))==6
         # A completed game without a recorded player appearance must not
         # generate a synthetic pregame projection; actual stats win over IR.

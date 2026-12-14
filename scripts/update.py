@@ -322,7 +322,7 @@ def projections(h,games,roster,injuries,meta,target=None,view='current',archive=
         if game and unavailable_status(status):
             record['confirmed_unavailable']=True;record['status']='Reported unavailable — '+status
             record['score_type']='unavailable'
-            record['scores']={f:{'points':0.,'model':'Unavailable — no expected playing time','external_weight':0.,'fantasypros_weight':0.,'sleeper_weight':0.} for f in FORMATS}
+            record['scores']={}  # Not playing: no projection, not a synthetic zero.
             record['external']={}
             # Preserve genuinely saved forecasts for auditing, never create one.
             continue
