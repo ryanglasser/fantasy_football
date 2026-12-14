@@ -193,6 +193,16 @@ def fit(h,meta):
             m=mean_absolute_error(actual[:,i],pred[:,i]); b=mean_absolute_error(actual[:,i],base[:,i]); chosen='neural' if m<=b else 'baseline'; residual=actual[:,i]-(pred[:,i] if chosen=='neural' else base[:,i]);
             metrics[pos][f]={'neural_mae':round(float(m),2),'baseline_mae':round(float(b),2),'neural_rmse':round(float(np.sqrt(mean_squared_error(actual[:,i],pred[:,i]))),2),'selected':chosen,'samples':len(te),'residual_q10':float(np.quantile(residual,.1)),'residual_q90':float(np.quantile(residual,.9))}
         models[pos]=new_model().fit(full[FEATURES],targets(full))
+    # Report architecture directly from the fitted models, rather than
+    # hard-coding a feature count in the website.
+    architectures={}
+    for pos,model in models.items():
+        net=model.regressor_.steps[-1][1]
+        architectures[pos]={'inputs':int(net.n_features_in_),'hidden':[int(n) for n in net.hidden_layer_sizes],
+            'outputs':int(net.n_outputs_),'layers':int(net.n_layers_),'activation':net.activation,'optimizer':net.solver,
+            'parameters':int(sum(a.size for a in net.coefs_)+sum(a.size for a in net.intercepts_))}
+    meta['architecture']=architectures
+    print('Model architecture:',architectures)
     joblib.dump(models,STATE/'models.joblib'); write_json(STATE/'metrics.json',{'cutoff':int(cutoff),'through':int(periods[-1]),'training_rows':len(d),'metrics':metrics}); meta['trained']=meta['evaluated']=timestamp()
 
 def refresh_injuries(meta):

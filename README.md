@@ -1,4 +1,4 @@
-# Fantasy Edge AI — GitHub Pages edition
+# GlasserLabs Fantasy Football — GitHub Pages edition
 
 A mobile-first NFL start/sit and rankings app. Supports standard, half-PPR and full PPR (nflverse fantasy points, no custom scoring bonuses). Regular-season QB/RB/WR/TE.
 
