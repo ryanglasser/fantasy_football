@@ -1,0 +1,63 @@
+name: Fantasy Football — Update and retrain
+on:
+  schedule:
+    - cron: '17 0,3,6,9,15,18,21 * * *'
+    - cron: '17 12 * * *'
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: 'Daily = full statistics refresh, retraining and evaluation; refresh = injuries and predictions'
+        type: choice
+        options: [daily, refresh]
+        default: daily
+  push:
+    branches: [main]
+    paths: ['site/**', 'scripts/**', 'requirements.txt', '.github/workflows/update.yml']
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+concurrency:
+  group: fantasy-football-pages
+  cancel-in-progress: false
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: pip
+      - uses: actions/cache/restore@v4
+        with:
+          path: .state
+          key: fantasy-v1-${{ runner.os }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            fantasy-v1-${{ runner.os }}-
+      - run: pip install -r requirements.txt
+      - name: Run pipeline
+        env:
+          MODE: ${{ github.event_name == 'workflow_dispatch' && inputs.mode || github.event_name == 'schedule' && github.event.schedule != '17 12 * * *' && 'refresh' || 'daily' }}
+          OPENBLAS_NUM_THREADS: '2'
+          OMP_NUM_THREADS: '2'
+        run: python scripts/update.py --mode "$MODE"
+      - uses: actions/cache/save@v4
+        with:
+          path: .state
+          key: fantasy-v1-${{ runner.os }}-${{ github.run_id }}-${{ github.run_attempt }}
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy
+        id: deployment
+        uses: actions/deploy-pages@v4
