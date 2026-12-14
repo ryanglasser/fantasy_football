@@ -43,6 +43,28 @@ jobs:
           OPENBLAS_NUM_THREADS: '2'
           OMP_NUM_THREADS: '2'
         run: python scripts/update.py --mode "$MODE"
+      - name: Benchmark challenger models (CPU, free public runner)
+        if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.mode == 'daily') || (github.event_name == 'schedule' && github.event.schedule == '17 12 * * *')
+        continue-on-error: true
+        env:
+          OPENBLAS_NUM_THREADS: '2'
+          OMP_NUM_THREADS: '2'
+        run: |
+          pip install --index-url https://download.pytorch.org/whl/cpu torch==2.6.0
+          python scripts/benchmark.py --smoke
+          python scripts/benchmark.py
+      - name: Publish latest successful benchmark
+        run: |
+          python - <<'PY'
+          import json
+          from pathlib import Path
+          p=Path('site/data.json')
+          b=Path('.state/benchmark.json')
+          d=json.loads(p.read_text())
+          if b.exists():
+              d['benchmark']=json.loads(b.read_text())
+              p.write_text(json.dumps(d,separators=(',',':'),allow_nan=False))
+          PY
       - uses: actions/cache/save@v4
         with:
           path: .state
