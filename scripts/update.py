@@ -238,6 +238,31 @@ def availability_feed(roster,season,week,meta):
     print('Availability sources:',sources,'confirmed unavailable:',len(out),'Puka Nacua:',out.get('00-0039075'),flush=True)
     return out
 
+def chart_weeks(games,h,period,now):
+    """One calendar of completed NFL regular-season weeks for every player.
+    Missing scores are display-only; never modify historical training rows."""
+    prior=games[(games.season*100+games.week)<period]
+    recorded=set(h['game_id'].astype(str))
+    result=[]
+    for (season,week),g in prior.groupby(['season','week'],sort=True):
+        if not (g.kickoff.notna() & (g.kickoff<now) & g.home_score.notna() & g.away_score.notna()).all():continue
+        result.append((int(season),int(week),set(g.game_id.astype(str)).issubset(recorded)))
+    return result[-8:]
+
+def chart_history(hist,weeks):
+    by_week={(int(x.season),int(x.week)):x for x in hist.itertuples()} if hist is not None else {}
+    result=[]
+    for season,week,covered in weeks:
+        x=by_week.get((season,week))
+        if x is not None:
+            row={'standard':float(x.fantasy_points),'half':float((x.fantasy_points+x.fantasy_points_ppr)/2),'ppr':float(x.fantasy_points_ppr),'kind':'recorded'}
+        elif covered:
+            row={'standard':0.,'half':0.,'ppr':0.,'kind':'no_recorded_points'}
+        else:
+            row={'standard':None,'half':None,'ppr':None,'kind':'missing_data'}
+        result.append({'season':season,'week':week,**row})
+    return result
+
 def projections(h,games,roster,injuries,meta,target=None,view='current',archive=None):
     import gru, expert
     evaluation=json.loads((STATE/'metrics.json').read_text())
@@ -248,6 +273,7 @@ def projections(h,games,roster,injuries,meta,target=None,view='current',archive=
     current=games[(games.season==season)&(games.week==week)]
     # Exclude target-week results from all projection inputs, even on Sunday.
     past=h[h.period<period]; table=defense_table(past); histories={k:g.sort_values('period') for k,g in past.groupby('player_id')}
+    history_weeks=chart_weeks(games,h,period,NOW)
     team_games={t:(row,opp,home) for row in current.itertuples() for t,opp,home in [(row.home_team,row.away_team,1),(row.away_team,row.home_team,0)]}
     rows=[]; pending={p:[] for p in POS}; reconstruct={p:[] for p in POS}
     defense=weekly.opponent_context(past)
@@ -305,7 +331,7 @@ def projections(h,games,roster,injuries,meta,target=None,view='current',archive=
             add_matchup(record,game,p)
         if hist is not None and len(hist):
             record['stats']={s:round(float(hist.tail(3)[s].mean()),2) for s in STATS}; record['season_stats']={s:round(float(hist[hist.season==season][s].mean()),2) for s in STATS} if (hist.season==season).any() else {}
-            record['history']=[{'season':int(x.season),'week':int(x.week),'standard':float(x.fantasy_points),'half':float((x.fantasy_points+x.fantasy_points_ppr)/2),'ppr':float(x.fantasy_points_ppr)} for x in hist.tail(8).itertuples()]
+        record['history']=chart_history(hist,history_weeks)
         record['roster_source']=r.get('source','')
         record['availability_source']=injury.get('source','ESPN injury report') if injury else None
         if id in actuals:

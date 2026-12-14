@@ -19,6 +19,23 @@ def main():
     assert s.shape[1:]==(8,26) and x.shape[1]==69
     row=np.flatnonzero((d.player_id=='QB-0')&(d.week==2))[0]
     assert np.isclose(s[row,-1,0],h[(h.player_id=='QB-0')&(h.week==1)].iloc[0].targets)
+    # Calendar-aligned display history is independent of model rows.
+    calendar=h[['season','week','game_id','kickoff','home_score','away_score']].drop_duplicates('game_id')
+    chart_weeks=u.chart_weeks(calendar,h,202518,pd.Timestamp('2026-02-01',tz='UTC'))
+    assert [w for _,w,_ in chart_weeks]==list(range(10,18))
+    full=h[(h.player_id=='QB-0') & (h.week<18)].copy();full.loc[full.week==12,['fantasy_points','fantasy_points_ppr']]=0
+    sparse=full[~full.week.isin([11,13,15])].copy()
+    chart=u.chart_history(sparse,chart_weeks);other=u.chart_history(full,chart_weeks)
+    assert [(r['season'],r['week']) for r in chart]==[(r['season'],r['week']) for r in other]
+    assert all(r['ppr']==0 and r['kind']=='no_recorded_points' for r in chart if r['week'] in [11,13,15])
+    assert next(r for r in chart if r['week']==12)['kind']=='recorded'
+    missing=u.chart_weeks(calendar,h[h.week!=14],202518,pd.Timestamp('2026-02-01',tz='UTC'))
+    assert next(r for r in u.chart_history(None,missing) if r['week']==14)['ppr'] is None
+    assert len(sparse)==14 and len(h)==864
+    cross=calendar.copy();cross.loc[cross.week<=9,'season']=2024
+    cross.loc[cross.week>9,'week']-=9
+    cw=u.chart_weeks(cross,h,202504,pd.Timestamp('2026-02-01',tz='UTC'))
+    assert [(y,w) for y,w,_ in cw]==[(2024,w) for w in range(5,10)]+[(2025,w) for w in range(1,4)]
     # Combined influence including both feeds, injury and missing data.
     for fpw in (0.,.05,.19,.20):
         for sl in (-20.,100.,None):
