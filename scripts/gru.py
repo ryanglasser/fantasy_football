@@ -1,4 +1,5 @@
 """Production single shared GRU, Phase 3 validation-winning configuration."""
+import copy
 import numpy as np
 import pandas as pd
 import torch
@@ -9,6 +10,8 @@ torch.set_num_threads(2)
 SEED=42
 MAX_WINDOW=8
 TRAIN_EPOCHS=100
+EARLY_STOP_PATIENCE=7
+MIN_IMPROVEMENT=.0001
 EXTRA=['target_share','carry_share','pass_share','opportunity_share','yards_per_target','yards_per_carry','days_since_game','team_points','team_targets','team_carries','team_attempts']
 # The team-context columns below are shifted by team, not player.
 TEAM=['team_points','team_targets','team_carries','team_attempts']
@@ -90,9 +93,10 @@ def train(s,x,y,pos,ids,stop=None,replay=None):
     yt=torch.from_numpy(((y-sc['target_mean'])/sc['target_scale']).astype(np.float32))
     net=SharedGRU();opt=torch.optim.AdamW(net.parameters(),lr=.002,weight_decay=.01)
     scheduler=torch.optim.lr_scheduler.ReduceLROnPlateau(opt,factor=.5,patience=3,min_lr=.0001)
-    best=float('inf');best_epoch=0;lrs=[]
-    if replay is not None and len(replay)!=TRAIN_EPOCHS:raise ValueError('Expected full 100-epoch learning-rate schedule')
-    for epoch in range(1,TRAIN_EPOCHS+1):
+    best=float('inf');best_epoch=0;state=None;lrs=[]
+    if replay is not None and not 1<=len(replay)<=TRAIN_EPOCHS:raise ValueError('Invalid selected learning-rate schedule')
+    if stop is None and replay is None:raise ValueError('Training requires validation or a selected schedule')
+    for epoch in range(1,(TRAIN_EPOCHS if replay is None else len(replay))+1):
         if replay is not None:
             for g in opt.param_groups:g['lr']=replay[epoch-1]
         lrs.append(float(opt.param_groups[0]['lr']));net.train()
@@ -104,13 +108,17 @@ def train(s,x,y,pos,ids,stop=None,replay=None):
             with torch.no_grad():pred=np.maximum(0,net(st[stop],xt[stop]).numpy()*sc['target_scale']+sc['target_mean'])
             score=float(np.mean([np.abs(y[stop][pos[stop]==k]-pred[pos[stop]==k]).mean() for k in u.POS if (pos[stop]==k).any()]))
             if not np.isfinite(score):raise ValueError('Nonfinite GRU validation loss')
-            if score<best:best=score;best_epoch=epoch
+            if score<best-MIN_IMPROVEMENT:
+                best=score;best_epoch=epoch;state=copy.deepcopy(net.state_dict())
             scheduler.step(score)
-    # Always finish 100 epochs, including the full-data refit. Validation
-    # determines the LR schedule, not the stopping time or final checkpoint.
+            if epoch-best_epoch>=EARLY_STOP_PATIENCE:break
+    # Chronological validation selects the epoch and adaptive LR schedule.
+    # Never deploy the last (possibly overfit) validation checkpoint.
     if stop is not None:
-        print(f'GRU validation: 100 epochs completed, best MAE {best:.5f} at epoch {best_epoch}, epoch-100 MAE {score:.5f}',flush=True)
-    else:print(f'GRU refit: {len(lrs)} epochs completed',flush=True)
+        if state is None:raise ValueError('GRU validation failed')
+        net.load_state_dict(state);lrs=lrs[:best_epoch]
+        print(f'GRU early stopping: ran {epoch}/{TRAIN_EPOCHS} epochs, selected {best_epoch}, best validation MAE {best:.5f}, final attempted MAE {score:.5f}',flush=True)
+    else:print(f'GRU refit: {len(lrs)} selected epochs completed',flush=True)
     net.eval();return net,sc,lrs
 
 def predict(net,sc,s,x):
@@ -149,7 +157,7 @@ def fit(h,state,meta):
     u.write_json(state/'metrics.json',{'cutoff':int(cutoff),'through':int(weeks[-1]),'training_rows':len(d),'metrics':metrics})
     import expert
     expert.fit(d,s,x,y,state,meta)
-    meta['architecture'].update(max_epochs=TRAIN_EPOCHS,early_stopping=False,expert_epochs=20 if meta['expert_training']['enabled'] else 0,expert_hidden=16,expert_inputs=21,expert_outputs=6,expert_parameters=454,expert_enabled=bool(meta['expert_training']['enabled']),external_cap=.20,external_points_cap=2.)
+    meta['architecture'].update(max_epochs=TRAIN_EPOCHS,early_stopping=True,early_stop_patience=EARLY_STOP_PATIENCE,expert_epochs=20 if meta['expert_training']['enabled'] else 0,expert_hidden=16,expert_inputs=21,expert_outputs=6,expert_parameters=454,expert_enabled=bool(meta['expert_training']['enabled']),external_cap=.20,external_points_cap=2.)
     meta['architecture']['parameters']+=454 if meta['architecture']['expert_enabled'] else 0
     print('Production GRU architecture:',meta['architecture'],flush=True)
 

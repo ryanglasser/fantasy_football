@@ -31,7 +31,14 @@ def main():
     with tempfile.TemporaryDirectory() as tmp:
         u.STATE=Path(tmp);meta={};u.fit(h,meta)
         assert meta['architecture']['networks']==1 and meta['architecture']['parameters']==14467
-        assert meta['architecture']['epochs']==100 and meta['architecture']['max_epochs']==100 and not meta['architecture']['early_stopping']
+        assert 1<=meta['architecture']['epochs']<=100 and meta['architecture']['max_epochs']==100 and meta['architecture']['early_stopping'] and meta['architecture']['early_stop_patience']==7
+        # Verify the validation-selected schedule and deterministic refit.
+        x_arr=x.to_numpy(dtype=np.float32);y=u.targets(d).astype(np.float32);pos=d.position.to_numpy();period=d.period.to_numpy()
+        tr=np.flatnonzero(period<202515);va=np.flatnonzero(period>=202515)
+        selected,sc0,lr=gru.train(s,x_arr,y,pos,tr,va)
+        replay,sc1,lr1=gru.train(s,x_arr,y,pos,tr,replay=lr)
+        assert 1<=len(lr)<=100 and lr==lr1
+        assert np.allclose(gru.predict(selected,sc0,s[va],x_arr[va]),gru.predict(replay,sc1,s[va],x_arr[va]),atol=1e-5)
         games=pd.DataFrame([dict(season=2026,week=1,home_team='KC',away_team='BUF',kickoff=now+timedelta(days=1),home_score=np.nan,away_score=np.nan,game_id='future')]);roster=[dict(id=f'{p}-0',name=p,position=p,team='KC',espn=p) for p in u.POS]
         weekly.external_projections=lambda *args,**kwargs:{}
         expert.live_ranks=lambda *args,**kwargs:{}
