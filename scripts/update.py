@@ -226,13 +226,21 @@ def projections(h,games,roster,injuries,meta):
     # Exclude target-week results from all projection inputs, even on Sunday.
     past=h[h.period<period]; table=defense_table(past); histories={k:g.sort_values('period') for k,g in past.groupby('player_id')}
     team_games={t:(row,opp,home) for row in current.itertuples() for t,opp,home in [(row.home_team,row.away_team,1),(row.away_team,row.home_team,0)]}
-    rows=[]; pending={p:[] for p in POS}
+    rows=[]; pending={p:[] for p in POS}; reconstruct={p:[] for p in POS}
     defense=weekly.opponent_context(past)
     actuals={str(x.player_id):x for x in h[h.period==period].itertuples()}
     external=weekly.external_projections(SESSION,season,week,roster,meta)
     archive=weekly.load_archive(STATE)
     accuracy=weekly.evaluate_archive(archive,h)
     meta['external_accuracy']=accuracy
+    def feature_row(hist,game,p):
+        feat={f'{s}_{w}':float(hist.tail(w)[s].mean()) for w in (3,8) for s in STATS}
+        feat.update(games=len(hist),def_allowed=defense_value(table,game[1],p,period),home=game[2]); feat.update({f'pos_{q}':int(p==q) for q in POS})
+        feat.update(weekly.current_context(hist,defense,game[1],p,period,game[0],game[2]))
+        return feat
+    def queue_reconstruction(record,hist,game,p):
+        if game and hist is not None and not hist.empty and any(f not in record['pregame_scores'] for f in FORMATS):
+            reconstruct[p].append((record,feature_row(hist,game,p)))
     for r in roster:
         p=r['position']; t=r['team']; id=r['id']; game=team_games.get(t); hist=histories.get(id)
         injury=injuries.get(r['espn']); status=injury['status'] if injury else ('Not listed' if r['espn'] and meta.get('injuries_updated') and not meta.get('injury_warning') else 'Unknown')
@@ -250,14 +258,16 @@ def projections(h,games,roster,injuries,meta):
             a=actuals[id]; record['team']=a.team; record['opponent']=a.opponent_team;
             if pd.notna(a.kickoff):
                 record['kickoff']=a.kickoff.isoformat(); record['pregame_scores']=weekly.frozen_scores(archive,period,id,record['kickoff'])
-            record['score_type']='actual'; record['status']='Final / actual points'; record['scores']={f:{'points':round(float(v),2),'model':'actual'} for f,v in zip(FORMATS,[a.fantasy_points,(a.fantasy_points+a.fantasy_points_ppr)/2,a.fantasy_points_ppr])}; continue
+            record['score_type']='actual'; record['status']='Final / actual points'; record['scores']={f:{'points':round(float(v),2),'model':'actual'} for f,v in zip(FORMATS,[a.fantasy_points,(a.fantasy_points+a.fantasy_points_ppr)/2,a.fantasy_points_ppr])}
+            queue_reconstruction(record,hist,team_games.get(a.team),p)
+            continue
         if not r.get('team_verified',True):
             if r.get('source')!='stats' or r.get('last_period',0)//100!=season or period-r.get('last_period',0)>3:
                 record['status']='Current team unconfirmed'; continue
             record['status']='Team inferred from recent game'
         if not game: record['status']='Bye / no scheduled game'; continue
         if pd.isna(game[0].kickoff) or game[0].kickoff<=NOW:
-            record['status']='Game locked — final player stats pending' if pd.notna(game[0].home_score) and pd.notna(game[0].away_score) else 'Game started / in progress'; record['score_type']='pending'; record['scores']=record['pregame_scores']; continue
+            record['status']='Game locked — final player stats pending' if pd.notna(game[0].home_score) and pd.notna(game[0].away_score) else 'Game started / in progress'; record['score_type']='pending'; record['scores']=record['pregame_scores']; queue_reconstruction(record,hist,game,p); continue
         if hist is None or hist.empty:
             if record['external'] and injury_factor(status)>0:
                 record['scores']={f:{'points':v,'model':'Sleeper only','external':v,'external_weight':1} for f,v in record['external'].items()}; record['score_type']='projected'; record['status']='External projection only — insufficient own history'
@@ -278,7 +288,20 @@ def projections(h,games,roster,injuries,meta):
                 v=(1-weight)*v+weight*ext if weight else v
                 rec['scores'][f]={'points':round(v,2),'base':round(raw,2),'own':own,'low':round(min(v,max(0,raw+m['residual_q10'])*factor),2),'high':round(max(v,max(raw,raw+m['residual_q90'])*factor),2),'model':m['selected']+(' + Sleeper' if weight else ''),'neural':round(max(0,float(nn[j,i]))*factor,2),'external':ext,'external_weight':round(weight,3)}
             if factor==0: rec['status']='Reported unavailable'
+    # Reconstruct missing forecasts from earlier-week data only, never from
+    # this week's game results, current injury reports or external forecasts.
+    # Reconstruction is labeled explicitly and excluded from the forecast archive.
+    for p,entries in reconstruct.items():
+        if not entries: continue
+        X=pd.DataFrame([x[1] for x in entries],columns=FEATURES); nn=models[p].predict(X); bl=baseline(X)
+        for j,(rec,feat) in enumerate(entries):
+            for i,f in enumerate(FORMATS):
+                if f in rec['pregame_scores']: continue
+                m=evaluation['metrics'][p][f]; v=max(0,float(nn[j,i] if m['selected']=='neural' else bl[j,i]))
+                rec['pregame_scores'][f]={'points':round(v,2),'model':'Reconstructed '+m['selected'],'reconstructed':True,'neural':round(max(0,float(nn[j,i])),2)}
+            if rec['score_type']=='pending': rec['scores']=rec['pregame_scores']
     weekly.save_forecasts(STATE,archive,rows,season,week,NOW)
+    print('Score audit:',{'actual':sum(r.get('score_type')=='actual' for r in rows),'locked':sum(r.get('score_type')=='pending' for r in rows),'saved_pregame':sum(any(not s.get('reconstructed') for s in r.get('pregame_scores',{}).values()) for r in rows),'reconstructed':sum(any(s.get('reconstructed') for s in r.get('pregame_scores',{}).values()) for r in rows)})
     return sorted(rows,key=lambda r:r['name'].lower()),season,week
 
 def main():
