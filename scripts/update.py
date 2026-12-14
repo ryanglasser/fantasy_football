@@ -233,6 +233,27 @@ def projections(h,games,roster,injuries,meta):
     archive=weekly.load_archive(STATE)
     accuracy=weekly.evaluate_archive(archive,h)
     meta['external_accuracy']=accuracy
+    def add_matchup(record,game,p):
+        if not game:return
+        row,opp,home=game
+        record['home']=bool(home)
+        periods,values=table.get((opp,p),(np.array([]),np.array([])))
+        idx=np.searchsorted(periods,period,side='left')
+        recent=values[max(0,idx-8):idx]
+        if len(recent):
+            record['def_allowed']=round(float(recent.mean()),1)
+            record['def_allowed_games']=int(len(recent))
+        # The public nflverse schedule gives market-implied scores. Never
+        # display the model's neutral missing-line defaults as market data.
+        total=weekly.finite(getattr(row,'total_line',None),None)
+        spread=weekly.finite(getattr(row,'spread_line',None),None)
+        if total is not None and spread is not None and total>=abs(spread):
+            home_points=(total+spread)/2
+            away_points=(total-spread)/2
+            record['expected_score']={'team':record['team'],'opponent':opp,
+                'team_points':round(home_points if home else away_points,2),
+                'opponent_points':round(away_points if home else home_points,2),
+                'source':'nflverse market-implied score'}
     def feature_row(hist,game,p):
         feat={f'{s}_{w}':float(hist.tail(w)[s].mean()) for w in (3,8) for s in STATS}
         feat.update(games=len(hist),def_allowed=defense_value(table,game[1],p,period),home=game[2]); feat.update({f'pos_{q}':int(p==q) for q in POS})
@@ -250,12 +271,16 @@ def projections(h,games,roster,injuries,meta):
         record['home']=bool(game[2]) if game else None
         record['external']=external.get(id,{})
         record['pregame_scores']=weekly.frozen_scores(archive,period,id,record['kickoff'])
+        if r.get('team_verified',True) or (r.get('source')=='stats' and r.get('last_period',0)//100==season and period-r.get('last_period',0)<=3):
+            add_matchup(record,game,p)
         if hist is not None and len(hist):
             record['stats']={s:round(float(hist.tail(3)[s].mean()),2) for s in STATS}; record['season_stats']={s:round(float(hist[hist.season==season][s].mean()),2) for s in STATS} if (hist.season==season).any() else {}
             record['history']=[{'season':int(x.season),'week':int(x.week),'standard':float(x.fantasy_points),'half':float((x.fantasy_points+x.fantasy_points_ppr)/2),'ppr':float(x.fantasy_points_ppr)} for x in hist.tail(8).itertuples()]
         record['roster_source']=r.get('source','')
         if id in actuals:
             a=actuals[id]; record['team']=a.team; record['opponent']=a.opponent_team;
+            for key in ['def_allowed','def_allowed_games','expected_score']: record.pop(key,None)
+            add_matchup(record,team_games.get(a.team),p)
             if pd.notna(a.kickoff):
                 record['kickoff']=a.kickoff.isoformat(); record['pregame_scores']=weekly.frozen_scores(archive,period,id,record['kickoff'])
             record['score_type']='actual'; record['status']='Final / actual points'; record['scores']={f:{'points':round(float(v),2),'model':'actual'} for f,v in zip(FORMATS,[a.fantasy_points,(a.fantasy_points+a.fantasy_points_ppr)/2,a.fantasy_points_ppr])}
@@ -276,7 +301,7 @@ def projections(h,games,roster,injuries,meta):
         feat={f'{s}_{w}':float(hist.tail(w)[s].mean()) for w in (3,8) for s in STATS}
         feat.update(games=len(hist),def_allowed=defense_value(table,game[1],p,period),home=game[2]); feat.update({f'pos_{q}':int(p==q) for q in POS})
         feat.update(weekly.current_context(hist,defense,game[1],p,period,game[0],game[2]))
-        record['def_allowed']=round(feat['def_allowed'],1); record['matchup']={k:round(float(feat[k]),2) for k in ['team_total','game_total','team_spread','rest','def_targets','def_rush','def_pass']}; record['score_type']='projected'; pending[p].append((record,feat))
+        record['matchup']={k:round(float(feat[k]),2) for k in ['team_total','game_total','team_spread','rest','def_targets','def_rush','def_pass']}; record['score_type']='projected'; pending[p].append((record,feat))
     for p,entries in pending.items():
         if not entries: continue
         X=pd.DataFrame([x[1] for x in entries],columns=FEATURES); nn=models[p].predict(X); bl=baseline(X)
@@ -300,6 +325,7 @@ def projections(h,games,roster,injuries,meta):
                 m=evaluation['metrics'][p][f]; v=max(0,float(nn[j,i] if m['selected']=='neural' else bl[j,i]))
                 rec['pregame_scores'][f]={'points':round(v,2),'model':'Reconstructed '+m['selected'],'reconstructed':True,'neural':round(max(0,float(nn[j,i])),2)}
             if rec['score_type']=='pending': rec['scores']=rec['pregame_scores']
+    print('Matchup audit:', {'defense_allowance':sum('def_allowed' in r for r in rows),'expected_score':sum('expected_score' in r for r in rows),'actual_with_matchup':sum(r.get('score_type')=='actual' and 'def_allowed' in r for r in rows)})
     weekly.save_forecasts(STATE,archive,rows,season,week,NOW)
     print('Score audit:',{'actual':sum(r.get('score_type')=='actual' for r in rows),'locked':sum(r.get('score_type')=='pending' for r in rows),'saved_pregame':sum(any(not s.get('reconstructed') for s in r.get('pregame_scores',{}).values()) for r in rows),'reconstructed':sum(any(s.get('reconstructed') for s in r.get('pregame_scores',{}).values()) for r in rows)})
     return sorted(rows,key=lambda r:r['name'].lower()),season,week
