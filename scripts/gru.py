@@ -144,6 +144,10 @@ def fit(h,state,meta):
     meta['architecture']={'kind':'GRU','networks':1,'sequence_games':8,'sequence_channels':int(s.shape[-1]),'context_features':int(x.shape[-1]),'recurrent_units':32,'recurrent_layers':1,'dense':[64,32],'outputs':3,'dropout':.2,'optimizer':'AdamW','loss':'MAE','parameters':sum(p.numel() for p in net.parameters()),'epochs':len(lr),'schedule':'ReduceLROnPlateau'}
     meta['trained']=meta['evaluated']=u.timestamp()
     u.write_json(state/'metrics.json',{'cutoff':int(cutoff),'through':int(weeks[-1]),'training_rows':len(d),'metrics':metrics})
+    import expert
+    expert.fit(d,s,x,y,state,meta)
+    meta['architecture'].update(expert_hidden=16,expert_inputs=21,expert_outputs=6,expert_parameters=454,expert_enabled=bool(meta['expert_training']['enabled']),external_cap=.20,external_points_cap=2.)
+    meta['architecture']['parameters']+=454 if meta['architecture']['expert_enabled'] else 0
     print('Production GRU architecture:',meta['architecture'],flush=True)
 
 def forecast(net,sc,past,requests,period):

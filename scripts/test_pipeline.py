@@ -7,6 +7,7 @@ import pandas as pd
 import update as u
 import gru
 import weekly
+import expert
 def main():
     rng=np.random.default_rng(17);rows=[];now=u.NOW
     for w in range(1,19):
@@ -18,11 +19,21 @@ def main():
     assert s.shape[1:]==(8,26) and x.shape[1]==69
     row=np.flatnonzero((d.player_id=='QB-0')&(d.week==2))[0]
     assert np.isclose(s[row,-1,0],h[(h.player_id=='QB-0')&(h.week==1)].iloc[0].targets)
+    # Combined influence including both feeds, injury and missing data.
+    for fpw in (0.,.05,.19,.20):
+        for sl in (-20.,100.,None):
+            v,sw,tw=expert.bounded_blend(10.,11.,fpw,sl,.8)
+            assert tw<=.200001 and abs(v-10.)<=2.000001
+    v,sw,tw=expert.bounded_blend(0.,0.,0.,None,0.)
+    assert v==0 and sw==0 and tw==0
+    core=np.array([5.,10.,20.]);p,w,e=expert.apply(None,core,'WR',None)
+    assert np.array_equal(p,core) and not w.any()
     with tempfile.TemporaryDirectory() as tmp:
         u.STATE=Path(tmp);meta={};u.fit(h,meta)
         assert meta['architecture']['networks']==1 and meta['architecture']['parameters']==14467
         games=pd.DataFrame([dict(season=2026,week=1,home_team='KC',away_team='BUF',kickoff=now+timedelta(days=1),home_score=np.nan,away_score=np.nan,game_id='future')]);roster=[dict(id=f'{p}-0',name=p,position=p,team='KC',espn=p) for p in u.POS]
         weekly.external_projections=lambda *args,**kwargs:{}
+        expert.live_ranks=lambda *args,**kwargs:{}
         data,season,week=u.projections(h,games,roster,{'RB':{'status':'Out','date':'2026-01-01'}},meta,target=(2026,1))
         assert len(data)==4 and next(x for x in data if x['position']=='RB')['scores']['ppr']['points']==0
         assert all(set(x['scores'])==set(u.FORMATS) and x['scores']['ppr']['model']=='GRU' for x in data)
@@ -33,5 +44,5 @@ def main():
         idx=np.flatnonzero((d.player_id==target.player_id)&(d.period==target.period))[0]
         expected=gru.predict(net,sc,s[idx:idx+1],x.to_numpy(dtype=np.float32)[idx:idx+1])[0]
         assert np.allclose(result[target.player_id],expected,atol=1e-4),(result,expected)
-    print('PASS: production GRU, train/inference parity, injuries and archive')
+    print('PASS: production GRU, feature parity, injuries, archive, combined external caps and fallback')
 if __name__=='__main__':main()

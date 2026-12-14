@@ -196,7 +196,7 @@ def injury_factor(status):
     return 1
 
 def projections(h,games,roster,injuries,meta,target=None,view='current',archive=None):
-    import gru
+    import gru, expert
     evaluation=json.loads((STATE/'metrics.json').read_text())
     season,week=target or weekly.target_week(games,NOW)
     if week is None:
@@ -213,6 +213,8 @@ def projections(h,games,roster,injuries,meta,target=None,view='current',archive=
     archive=weekly.load_archive(STATE) if archive is None else archive
     accuracy=weekly.evaluate_archive(archive,h) if view=='current' else {}
     if view=='current': meta['external_accuracy']=accuracy
+    ranks=expert.live_ranks(games,roster,season,week,meta) if view=='current' else {}
+    gate=expert.load(STATE) if view=='current' else None
     def add_matchup(record,game,p):
         if not game:return
         row,opp,home=game
@@ -274,9 +276,7 @@ def projections(h,games,roster,injuries,meta,target=None,view='current',archive=
         if pd.isna(game[0].kickoff) or game[0].kickoff<=NOW:
             record['status']='No recorded player-game stats' if view=='historical' else ('Game locked — final player stats pending' if pd.notna(game[0].home_score) and pd.notna(game[0].away_score) else 'Game started / in progress'); record['score_type']='pending'; record['scores']=record['pregame_scores']; queue_reconstruction(record,hist,game,p); continue
         if hist is None or hist.empty:
-            if record['external'] and injury_factor(status)>0:
-                record['scores']={f:{'points':v,'model':'Sleeper only','external':v,'external_weight':1} for f,v in record['external'].items()}; record['score_type']='projected'; record['status']='External projection only — insufficient own history'
-            else: record['status']='Insufficient history'
+            record['status']='Insufficient GRU history — outside forecast reference only'
             continue
         feat={f'{s}_{w}':float(hist.tail(w)[s].mean()) for w in (3,8) for s in STATS}
         feat.update(games=len(hist),def_allowed=defense_value(table,game[1],p,period),home=game[2]); feat.update({f'pos_{q}':int(p==q) for q in POS})
@@ -295,11 +295,18 @@ def projections(h,games,roster,injuries,meta,target=None,view='current',archive=
         if not entries: continue
         for j,(rec,_) in enumerate(entries):
             factor=injury_factor(rec['injury']) if not meta.get('injury_warning') else (0 if injury_factor(rec['injury'])==0 else 1)
+            raw_vec=forecasts[rec['id']]
+            rank=ranks.get(rec['id'])
+            enhanced,fpw,fp=expert.apply(gate,raw_vec,p,rank) if factor>0 else (raw_vec,np.zeros(3),[None]*3)
             for i,f in enumerate(FORMATS):
-                m=evaluation['metrics'][p][f]; raw=float(forecasts[rec['id']][i]); raw=max(0,raw); v=raw*factor
-                ext=rec['external'].get(f); own=round(v,2); weight=weekly.external_weight(accuracy,p,f) if ext is not None and factor>0 else 0
-                v=(1-weight)*v+weight*ext if weight else v
-                rec['scores'][f]={'points':round(v,2),'base':round(raw,2),'own':own,'low':round(min(v,max(0,raw+m['residual_q10'])*factor),2),'high':round(max(v,max(raw,raw+m['residual_q90'])*factor),2),'model':m['selected']+(' + Sleeper' if weight else ''),'neural':round(raw*factor,2),'external':ext,'external_weight':round(weight,3)}
+                m=evaluation['metrics'][p][f]; raw=float(raw_vec[i]); own=raw*factor
+                ep=float(enhanced[i])*factor; fw=float(fpw[i]); ext=rec['external'].get(f)
+                # Do not let Sleeper counteract injury adjustments. Combined
+                # external budget includes the learned FantasyPros gate.
+                requested=weekly.external_weight(accuracy,p,f) if ext is not None and factor==1 else 0.
+                v,sw,tw=expert.bounded_blend(own,ep,fw,ext,requested)
+                rec['scores'][f]={'points':round(v,2),'base':round(raw,2),'own':round(own,2),'low':round(min(v,max(0,raw+m['residual_q10'])*factor),2),'high':round(max(v,max(raw,raw+m['residual_q90'])*factor),2),'model':'GRU + expert' if fw or sw else 'GRU','neural':round(own,2),'expert_points':round(ep,2),'fantasypros_rank':rank['rank'] if rank else None,'fantasypros_estimate':fp[i],'fantasypros_weight':round(fw*(1-sw),5),'external':ext,'sleeper_weight':round(sw,5),'external_weight':round(tw,5),'external_adjustment':round(v-own,2),'expert_version':1,'rank_captured':rank['captured'] if rank else None}
+                assert tw<=.2000001 and abs(v-own)<=2.000001
             if factor==0: rec['status']='Reported unavailable'
     # Reconstruct missing forecasts from earlier-week data only, never from
     # this week's game results, current injury reports or external forecasts.
@@ -318,7 +325,12 @@ def projections(h,games,roster,injuries,meta,target=None,view='current',archive=
                     rec['pregame_scores'][f]={'points':round(v,2),'model':'Reconstructed '+m['selected'],'reconstructed':True,'neural':round(v,2)}
             if rec['score_type']=='pending': rec['scores']=rec['pregame_scores']
     print('Matchup audit:', {'defense_allowance':sum('def_allowed' in r for r in rows),'expected_score':sum('expected_score' in r for r in rows),'actual_with_matchup':sum(r.get('score_type')=='actual' and 'def_allowed' in r for r in rows)})
-    if view=='current': weekly.save_forecasts(STATE,archive,rows,season,week,NOW)
+    if view=='current':
+        weekly.save_forecasts(STATE,archive,rows,season,week,pd.Timestamp.now(tz='UTC'))
+        meta['expert_accuracy']=weekly.evaluate_expert(archive,h)
+        scored=[s for r in rows if r.get('score_type')=='projected' for s in r['scores'].values() if s.get('expert_version')]
+        meta['expert_live']={'scores':len(scored),'mean_weight':float(np.mean([s['external_weight'] for s in scored])) if scored else 0.,'max_weight':max([s['external_weight'] for s in scored],default=0.),'max_adjustment':max([abs(s['external_adjustment']) for s in scored],default=0.)}
+        print('External influence audit:',meta['expert_live'],flush=True)
     print('Score audit:',{'actual':sum(r.get('score_type')=='actual' for r in rows),'locked':sum(r.get('score_type')=='pending' for r in rows),'saved_pregame':sum(any(not s.get('reconstructed') for s in r.get('pregame_scores',{}).values()) for r in rows),'reconstructed':sum(any(s.get('reconstructed') for s in r.get('pregame_scores',{}).values()) for r in rows)})
     return sorted(rows,key=lambda r:r['name'].lower()),season,week
 
@@ -367,8 +379,8 @@ def main():
     ap=argparse.ArgumentParser(); ap.add_argument('--mode',choices=['daily','refresh'],default='daily'); args=ap.parse_args()
     path=STATE/'meta.json'; meta=json.loads(path.read_text()) if path.exists() else {}
     required=['history.parquet','games.parquet','roster.json','gru.pt','metrics.json']
-    if args.mode=='daily' or meta.get('roster_schema')!=3 or meta.get('model_schema')!=3 or not all((STATE/x).exists() for x in required) or str(meta.get('trained',''))[:10]!=NOW.date().isoformat() and NOW.hour>=12:
-        h=refresh_daily(meta); games=pd.read_parquet(STATE/'games.parquet'); sy,w=weekly.target_week(games,NOW); fit(h[h.period<sy*100+w] if w is not None else h,meta); meta['model_schema']=3
+    if args.mode=='daily' or meta.get('roster_schema')!=3 or meta.get('model_schema')!=4 or not all((STATE/x).exists() for x in required) or str(meta.get('trained',''))[:10]!=NOW.date().isoformat() and NOW.hour>=12:
+        h=refresh_daily(meta); games=pd.read_parquet(STATE/'games.parquet'); sy,w=weekly.target_week(games,NOW); fit(h[h.period<sy*100+w] if w is not None else h,meta); meta['model_schema']=4
     else:
         h=pd.read_parquet(STATE/'history.parquet')
         try:
@@ -381,7 +393,7 @@ def main():
     if args.mode=='daily': meta['actuals_updated']=timestamp(); meta['actuals_warning']=None
     injuries=refresh_injuries(meta); games=pd.read_parquet(STATE/'games.parquet'); roster=json.loads((STATE/'roster.json').read_text())
     # Preserve historical forecasts; discard obsolete benchmark/model cache only.
-    for pattern in ('models.joblib','benchmark.json','phase2.json','phase3.json','phase3-*.parquet'):
+    for pattern in ('models.joblib','benchmark.json','phase2.json','phase3.json','phase3-*.parquet','ranking-feature-report.json','external-gru-report.json'):
         for old in STATE.glob(pattern):old.unlink(missing_ok=True)
     rows,season,week=projections(h,games,roster,injuries,meta); meta['predictions_updated']=timestamp(); write_json(path,meta)
     weeks=publish_weeks(h,games,roster,meta,season,week,rows)

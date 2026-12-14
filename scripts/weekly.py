@@ -113,4 +113,27 @@ def external_weight(accuracy,pos,fmt):
     # Shrink toward equal weights; inverse-error blend, bounded to avoid overreaction.
     ratio=(a['own_mae']+.1)/(a['own_mae']+a['external_mae']+.2)
     shrink=min(1,a['samples']/200)
-    return min(.8,max(.2,.5+shrink*(ratio-.5)))
+    # Additional source must beat the own model; never more than 10%.
+    if a['external_mae']>=a['own_mae']:return 0.0
+    return min(.10,max(0.,(ratio-.5)*shrink))
+
+def evaluate_expert(archive,h):
+    """Matched pregame comparisons on the new model only, not reconstructed."""
+    actual={(int(r.period),str(r.player_id)):r for r in h.itertuples()};groups={}
+    for r in archive.values():
+        s=r.get('score') or {};a=actual.get((r['period'],r['id']))
+        if a is None or s.get('expert_version')!=1:continue
+        try:
+            if pd.Timestamp(r['captured'])>=pd.Timestamp(a.kickoff):continue
+            if r.get('team') and r['team']!=a.team:continue
+            if s.get('rank_captured') and pd.Timestamp(s['rank_captured'])>=pd.Timestamp(a.kickoff):continue
+            f=r['format'];y=float(a.fantasy_points if f=='standard' else a.fantasy_points_ppr if f=='ppr' else (a.fantasy_points+a.fantasy_points_ppr)/2)
+            b=float(s['own']);e=float(s['expert_points']);p=float(s['points'])
+            if not all(math.isfinite(v) for v in [y,b,e,p]):continue
+            groups.setdefault((r['position'],f),[]).append((r['period'],abs(b-y),abs(e-y),abs(p-y),p-y,s.get('external_weight',0),abs(p-b),float(s.get('fantasypros_weight',0)>0)))
+        except (KeyError,TypeError,ValueError):continue
+    out={}
+    for (p,f),rows in groups.items():
+        a=np.asarray(rows,dtype=float)
+        out.setdefault(p,{})[f]={'samples':len(rows),'weeks':len(set(a[:,0])),'core_mae':float(a[:,1].mean()),'expert_mae':float(a[:,2].mean()),'final_mae':float(a[:,3].mean()),'bias':float(a[:,4].mean()),'mean_weight':float(a[:,5].mean()),'mean_adjustment':float(a[:,6].mean()),'fp_games':int(a[:,7].sum())}
+    return out
