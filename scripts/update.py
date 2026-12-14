@@ -250,7 +250,7 @@ def projections(h,games,roster,injuries,meta):
             a=actuals[id]; record['team']=a.team; record['opponent']=a.opponent_team;
             if pd.notna(a.kickoff):
                 record['kickoff']=a.kickoff.isoformat(); record['pregame_scores']=weekly.frozen_scores(archive,period,id,record['kickoff'])
-             record['score_type']='actual'; record['status']='Final / actual points'; record['scores']={f:{'points':round(float(v),2),'model':'actual'} for f,v in zip(FORMATS,[a.fantasy_points,(a.fantasy_points+a.fantasy_points_ppr)/2,a.fantasy_points_ppr])}; continue
+            record['score_type']='actual'; record['status']='Final / actual points'; record['scores']={f:{'points':round(float(v),2),'model':'actual'} for f,v in zip(FORMATS,[a.fantasy_points,(a.fantasy_points+a.fantasy_points_ppr)/2,a.fantasy_points_ppr])}; continue
         if not r.get('team_verified',True):
             if r.get('source')!='stats' or r.get('last_period',0)//100!=season or period-r.get('last_period',0)>3:
                 record['status']='Current team unconfirmed'; continue
