@@ -1,6 +1,7 @@
 """GitHub Actions pipeline. Only public football data is used."""
 import argparse, io, json, os, warnings
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
+import weekly
 from pathlib import Path
 import joblib
 import numpy as np
@@ -19,7 +20,7 @@ STATE.mkdir(exist_ok=True); SITE.mkdir(exist_ok=True)
 BASE='https://github.com/nflverse/nflverse-data/releases/download/'
 POS=['QB','RB','WR','TE']; FORMATS=['standard','half','ppr']
 STATS=['targets','carries','receptions','receiving_yards','rushing_yards','receiving_tds','rushing_tds','attempts','completions','passing_yards','passing_tds','interceptions','fantasy_points','fantasy_points_ppr']
-FEATURES=[f'{s}_{w}' for w in (3,8) for s in STATS]+['games','def_allowed','home']+[f'pos_{p}' for p in POS]
+FEATURES=[f'{s}_{w}' for w in (3,8) for s in STATS]+['games','def_allowed','home','def_targets','def_rush','def_pass','team_total','game_total','team_spread','rest','opp_rest','dome','usage_trend','ppr_volatility']+[f'pos_{p}' for p in POS]
 SESSION=requests.Session(); SESSION.mount('https://',HTTPAdapter(max_retries=Retry(total=3,backoff_factor=1,status_forcelist=[429,500,502,503,504])))
 NOW=datetime.now(timezone.utc)
 
@@ -64,14 +65,14 @@ def refresh_daily(meta):
     games=games[games.game_type.eq('REG')].copy()
     games['kickoff']=pd.to_datetime(games.gameday+' '+games.gametime.fillna('13:00'),errors='coerce').dt.tz_localize('America/New_York',ambiguous='NaT',nonexistent='NaT').dt.tz_convert('UTC')
     for col in ['home_team','away_team']: games[col]=games[col].map(norm_team)
-    games=games[['game_id','season','week','home_team','away_team','home_score','away_score','kickoff']]
+    games=weekly.schedule_columns(games)
     games.to_parquet(STATE/'games.parquet',index=False)
-    all_stats=pd.concat(frames,ignore_index=True).merge(games[['game_id','home_team','home_score','away_score','kickoff']],on='game_id',how='inner',validate='many_to_one')
+    all_stats=pd.concat(frames,ignore_index=True).merge(games.drop(columns=['season','week','away_team'],errors='ignore'),on='game_id',how='inner',validate='many_to_one')
     all_stats=all_stats[all_stats.home_score.notna()&all_stats.away_score.notna()&(all_stats.kickoff<NOW)].copy()
     all_stats['home']=(all_stats.team==all_stats.home_team).astype(int)
     all_stats.sort_values(['period','player_id']).to_parquet(STATE/'history.parquet',index=False)
     # A roster is the union of independent sources, not the intersection of IDs.
-    if not (STATE/'roster.json').exists() or meta.get('roster_schema')!=2 or str(meta.get('roster_updated',''))[:10]!=NOW.date().isoformat():
+    if not (STATE/'roster.json').exists() or meta.get('roster_schema')!=3 or str(meta.get('roster_updated',''))[:10]!=NOW.date().isoformat():
         sources={}; notes=[]
         for tag,url in [('nflverse',f'{BASE}rosters/roster_{season}.parquet'),('weekly',f'{BASE}weekly_rosters/roster_weekly_{season}.parquet')]:
             try:
@@ -88,7 +89,7 @@ def refresh_daily(meta):
         records=merge_rosters(current,sources)
         if len(records)<100: raise ValueError(f'Unexpectedly small combined roster: {len(records)}')
         write_json(STATE/'roster.json',records)
-        meta['roster_updated']=timestamp(); meta['roster_schema']=2; meta['roster_counts']={p:sum(r['position']==p for r in records) for p in POS}; meta['roster_warning']='; '.join(notes) if notes else None
+        meta['roster_updated']=timestamp(); meta['roster_schema']=3; meta['roster_counts']={p:sum(r['position']==p for r in records) for p in POS}; meta['roster_warning']='; '.join(notes) if notes else None
         print('Roster sources:',{k:len(v) for k,v in sources.items()},'combined:',meta['roster_counts'])
         print('Roster audit: Rome Odunze:',[(r['name'],r['source'],r['team']) for r in records if 'odunze' in r['name'].lower()])
     meta['stats_updated']=timestamp()
@@ -139,6 +140,7 @@ def merge_rosters(current,sources):
             if old and old['team_verified'] and source=='sleeper' and not clean(p.get('team')):
                 r={**old,'espn':espn or old['espn']}
             if inactive:r['team']='';r['team_verified']=False
+        r['sleeper_id']=sid or (old.get('sleeper_id','') if old else '') or clean(p.get('sleeper_id'))
         records[key]=r;index(r)
     if 'display_name' in current:
         for p in current.drop_duplicates('player_id',keep='last').to_dict('records'):add(p,'stats')
@@ -165,6 +167,7 @@ def historical_features(h):
         rolling.columns=[f'{s}_{w}' for s in STATS]; h[rolling.columns]=rolling
     h['def_allowed']=[defense_value(table,t,p,k) for t,p,k in zip(h.opponent_team,h.position,h.period)]
     for p in POS: h[f'pos_{p}']=(h.position==p).astype(int)
+    h=weekly.historical_context(h)
     return h[h.games>=1].dropna(subset=FEATURES)
 
 def targets(d):
@@ -215,34 +218,51 @@ def injury_factor(status):
 
 def projections(h,games,roster,injuries,meta):
     models=joblib.load(STATE/'models.joblib'); evaluation=json.loads((STATE/'metrics.json').read_text()); table=defense_table(h)
-    upcoming=games[games.kickoff>NOW].sort_values('kickoff')
-    if upcoming.empty:
+    season,week=weekly.target_week(games,NOW)
+    if week is None:
         return [{'id':r['id'],'name':r['name'],'position':r['position'],'team':r['team'],'injury':'Unknown','status':'No upcoming regular-season game','scores':{},'stats':{},'history':[]} for r in roster],None,None
-    first=upcoming.iloc[0]; season=int(first.season); week=int(first.week); period=season*100+week
+    period=season*100+week
     current=games[(games.season==season)&(games.week==week)]
     # Exclude target-week results from all projection inputs, even on Sunday.
     past=h[h.period<period]; table=defense_table(past); histories={k:g.sort_values('period') for k,g in past.groupby('player_id')}
     team_games={t:(row,opp,home) for row in current.itertuples() for t,opp,home in [(row.home_team,row.away_team,1),(row.away_team,row.home_team,0)]}
     rows=[]; pending={p:[] for p in POS}
+    defense=weekly.opponent_context(past)
+    actuals={str(x.player_id):x for x in h[h.period==period].itertuples()}
+    external=weekly.external_projections(SESSION,season,week,roster,meta)
+    archive=weekly.load_archive(STATE)
+    accuracy=weekly.evaluate_archive(archive,h)
+    meta['external_accuracy']=accuracy
     for r in roster:
         p=r['position']; t=r['team']; id=r['id']; game=team_games.get(t); hist=histories.get(id)
         injury=injuries.get(r['espn']); status=injury['status'] if injury else ('Not listed' if r['espn'] and meta.get('injuries_updated') and not meta.get('injury_warning') else 'Unknown')
         record={'id':id,'name':r['name'],'team':t,'position':p,'opponent':game[1] if game else None,'kickoff':game[0].kickoff.isoformat() if game and pd.notna(game[0].kickoff) else None,'injury':status,'injury_date':injury['date'] if injury else None,'status':'Ready','scores':{},'stats':{},'history':[]}
         rows.append(record)
+        record['week']=week; record['score_type']='unavailable'
+        record['home']=bool(game[2]) if game else None
+        record['external']=external.get(id,{})
         if hist is not None and len(hist):
             record['stats']={s:round(float(hist.tail(3)[s].mean()),2) for s in STATS}; record['season_stats']={s:round(float(hist[hist.season==season][s].mean()),2) for s in STATS} if (hist.season==season).any() else {}
             record['history']=[{'season':int(x.season),'week':int(x.week),'standard':float(x.fantasy_points),'half':float((x.fantasy_points+x.fantasy_points_ppr)/2),'ppr':float(x.fantasy_points_ppr)} for x in hist.tail(8).itertuples()]
         record['roster_source']=r.get('source','')
+        if id in actuals:
+            a=actuals[id]; record['team']=a.team; record['opponent']=a.opponent_team; record['score_type']='actual'; record['status']='Final / actual points'; record['scores']={f:{'points':round(float(v),2),'model':'actual'} for f,v in zip(FORMATS,[a.fantasy_points,(a.fantasy_points+a.fantasy_points_ppr)/2,a.fantasy_points_ppr])}; continue
         if not r.get('team_verified',True):
             if r.get('source')!='stats' or r.get('last_period',0)//100!=season or period-r.get('last_period',0)>3:
                 record['status']='Current team unconfirmed'; continue
             record['status']='Team inferred from recent game'
         if not game: record['status']='Bye / no scheduled game'; continue
-        if pd.isna(game[0].kickoff) or game[0].kickoff<=NOW: record['status']='Game started / locked'; continue
-        if hist is None or hist.empty: record['status']='Insufficient history'; continue
+        if pd.isna(game[0].kickoff) or game[0].kickoff<=NOW:
+            record['status']='Game locked — final player stats pending' if pd.notna(game[0].home_score) and pd.notna(game[0].away_score) else 'Game started / in progress'; record['score_type']='pending'; continue
+        if hist is None or hist.empty:
+            if record['external'] and injury_factor(status)>0:
+                record['scores']={f:{'points':v,'model':'Sleeper only','external':v,'external_weight':1} for f,v in record['external'].items()}; record['score_type']='projected'; record['status']='External projection only — insufficient own history'
+            else: record['status']='Insufficient history'
+            continue
         feat={f'{s}_{w}':float(hist.tail(w)[s].mean()) for w in (3,8) for s in STATS}
         feat.update(games=len(hist),def_allowed=defense_value(table,game[1],p,period),home=game[2]); feat.update({f'pos_{q}':int(p==q) for q in POS})
-        record['def_allowed']=round(feat['def_allowed'],1); pending[p].append((record,feat))
+        feat.update(weekly.current_context(hist,defense,game[1],p,period,game[0],game[2]))
+        record['def_allowed']=round(feat['def_allowed'],1); record['matchup']={k:round(float(feat[k]),2) for k in ['team_total','game_total','team_spread','rest','def_targets','def_rush','def_pass']}; record['score_type']='projected'; pending[p].append((record,feat))
     for p,entries in pending.items():
         if not entries: continue
         X=pd.DataFrame([x[1] for x in entries],columns=FEATURES); nn=models[p].predict(X); bl=baseline(X)
@@ -250,17 +270,29 @@ def projections(h,games,roster,injuries,meta):
             factor=injury_factor(rec['injury']) if not meta.get('injury_warning') else (0 if injury_factor(rec['injury'])==0 else 1)
             for i,f in enumerate(FORMATS):
                 m=evaluation['metrics'][p][f]; raw=float(nn[j,i] if m['selected']=='neural' else bl[j,i]); raw=max(0,raw); v=raw*factor
-                rec['scores'][f]={'points':round(v,2),'base':round(raw,2),'low':round(max(0,raw+m['residual_q10'])*factor,2),'high':round(max(raw,raw+m['residual_q90'])*factor,2),'model':m['selected'],'neural':round(max(0,float(nn[j,i]))*factor,2)}
+                ext=rec['external'].get(f); own=round(v,2); weight=weekly.external_weight(accuracy,p,f) if ext is not None and factor>0 else 0
+                v=(1-weight)*v+weight*ext if weight else v
+                rec['scores'][f]={'points':round(v,2),'base':round(raw,2),'own':own,'low':round(min(v,max(0,raw+m['residual_q10'])*factor),2),'high':round(max(v,max(raw,raw+m['residual_q90'])*factor),2),'model':m['selected']+(' + Sleeper' if weight else ''),'neural':round(max(0,float(nn[j,i]))*factor,2),'external':ext,'external_weight':round(weight,3)}
             if factor==0: rec['status']='Reported unavailable'
+    weekly.save_forecasts(STATE,archive,rows,season,week,NOW)
     return sorted(rows,key=lambda r:r['name'].lower()),season,week
 
 def main():
     ap=argparse.ArgumentParser(); ap.add_argument('--mode',choices=['daily','refresh'],default='daily'); args=ap.parse_args()
     path=STATE/'meta.json'; meta=json.loads(path.read_text()) if path.exists() else {}
     required=['history.parquet','games.parquet','roster.json','models.joblib','metrics.json']
-    if args.mode=='daily' or meta.get('roster_schema')!=2 or not all((STATE/x).exists() for x in required) or str(meta.get('trained',''))[:10]!=NOW.date().isoformat() and NOW.hour>=12:
-        h=refresh_daily(meta); fit(h,meta)
-    else: h=pd.read_parquet(STATE/'history.parquet')
+    if args.mode=='daily' or meta.get('roster_schema')!=3 or meta.get('model_schema')!=2 or not all((STATE/x).exists() for x in required) or str(meta.get('trained',''))[:10]!=NOW.date().isoformat() and NOW.hour>=12:
+        h=refresh_daily(meta); games=pd.read_parquet(STATE/'games.parquet'); sy,w=weekly.target_week(games,NOW); fit(h[h.period<sy*100+w] if w is not None else h,meta); meta['model_schema']=2
+    else:
+        h=pd.read_parquet(STATE/'history.parquet')
+        try:
+            games0=pd.read_parquet(STATE/'games.parquet'); raw=pd.read_csv(io.BytesIO(fetch(BASE+'schedules/games.csv').content)); raw=raw[raw.game_type.eq('REG')].copy(); raw['kickoff']=pd.to_datetime(raw.gameday+' '+raw.gametime.fillna('13:00'),errors='coerce').dt.tz_localize('America/New_York',ambiguous='NaT',nonexistent='NaT').dt.tz_convert('UTC'); raw['home_team']=raw.home_team.map(norm_team); raw['away_team']=raw.away_team.map(norm_team); games0=weekly.schedule_columns(raw); games0.to_parquet(STATE/'games.parquet',index=False)
+            sy,w=weekly.target_week(games0,NOW)
+            if w is not None:
+                fresh=read_stats(sy).merge(games0.drop(columns=['season','week','away_team'],errors='ignore'),on='game_id',how='inner',validate='many_to_one'); fresh=fresh[fresh.home_score.notna()&fresh.away_score.notna()&(fresh.kickoff<NOW)].copy(); fresh['home']=(fresh.team==fresh.home_team).astype(int); h=pd.concat([h[h.season!=sy],fresh],ignore_index=True); h.to_parquet(STATE/'history.parquet',index=False)
+            meta['actuals_updated']=timestamp(); meta['actuals_warning']=None
+        except Exception as e: meta['actuals_warning']='Latest completed-game stats unavailable; showing last confirmed results.'; print('Actuals refresh:',e)
+    if args.mode=='daily': meta['actuals_updated']=timestamp(); meta['actuals_warning']=None
     injuries=refresh_injuries(meta); games=pd.read_parquet(STATE/'games.parquet'); roster=json.loads((STATE/'roster.json').read_text())
     rows,season,week=projections(h,games,roster,injuries,meta); meta['predictions_updated']=timestamp(); write_json(path,meta)
     write_json(SITE/'data.json',{'season':season,'week':week,'players':rows,'meta':meta,'evaluation':json.loads((STATE/'metrics.json').read_text()),'repository':os.environ.get('GITHUB_REPOSITORY','')})
