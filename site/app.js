@@ -3,11 +3,61 @@ const $=id=>document.getElementById(id);let data=null,lookup=new Map();const fmt
 function save(){try{localStorage.setItem('fantasy-edge',JSON.stringify({format:fmt(),a:$('a').value,b:$('b').value,pos:$('pos').value}));}catch(e){}}
 function restore(){try{let x=JSON.parse(localStorage.getItem('fantasy-edge')||'{}');for(let k of ['format','a','b','pos'])if(x[k])$(k).value=x[k];}catch(e){}}
 function filtered(){return (data?.players||[]).filter(p=>$('pos').value==='all'||p.position===$('pos').value)}
-function options(){lookup=new Map();for(const p of data.players)lookup.set(label(p),p);$('players').innerHTML=filtered().map(p=>`<option value="${esc(label(p))}"></option>`).join('');}
+// Search the actual roster rather than relying on Safari's datalist behavior.
+const normalize=x=>String(x??'').normalize('NFKD').replace(/[\u0300-\u036f]/g,'').toLowerCase().replace(/[^a-z0-9]+/g,' ').trim();
+function matches(query,players){
+  const q=normalize(query),tokens=q.split(' ').filter(Boolean);
+  if(!tokens.length)return [];
+  return players.filter(p=>{const s=normalize(label(p));return tokens.every(t=>s.includes(t));}).sort((a,b)=>{
+    const rank=p=>{const n=normalize(p.name);return n===q?0:n.split(' ').some(w=>w===q)?1:n.startsWith(q)?2:n.includes(q)?3:4;};
+    return rank(a)-rank(b)||a.name.localeCompare(b.name);
+  });
+}
+function options(){lookup=new Map();for(const p of data.players)lookup.set(label(p),p);}
+function resolve(id){
+  const q=normalize($(id).value);
+  const exact=lookup.get($(id).value);
+  if(exact)return exact;
+  if(!q)return undefined;
+  const found=filtered().filter(p=>normalize(p.name)===q||normalize(label(p))===q);
+  return found.length===1?found[0]:undefined;
+}
+function closeResults(id){$(id+'-results').hidden=true;$(id).setAttribute('aria-expanded','false');}
+function showResults(id){
+  if(!data)return;
+  const input=$(id),box=$(id+'-results'),query=input.value;
+  if(!normalize(query)||lookup.has(query)){closeResults(id);return;}
+  const found=matches(query,filtered());
+  box.replaceChildren();
+  const status=document.createElement('div');status.className='search-summary';status.setAttribute('role','status');
+  status.textContent=found.length?found.length+' matching player'+(found.length===1?'':'s')+(found.length>15?' — showing first 15; type more to narrow':''):'No matching players. Try another name or set position to All positions.';
+  box.append(status);
+  for(const p of found.slice(0,15)){
+    const button=document.createElement('button');button.type='button';button.className='search-result';
+    const name=document.createElement('strong');name.textContent=p.name;const details=document.createElement('small');details.textContent=p.team+' · '+p.position+(p.injury?' · '+p.injury:'');
+    button.append(name,details);
+    button.addEventListener('click',()=>selectPlayer(id,p));
+    box.append(button);
+  }
+  box.hidden=false;input.setAttribute('aria-expanded','true');
+}
+function selectPlayer(id,p){$(id).value=label(p);closeResults(id);compare();}
+function wireSearch(id){
+  const input=$(id),box=$(id+'-results');
+  input.addEventListener('input',()=>{if(data){compare();showResults(id);}});
+  input.addEventListener('focus',()=>showResults(id));
+  input.addEventListener('keydown',e=>{
+    if(e.key==='Escape'){closeResults(id);return;}
+    if(e.key==='ArrowDown'&&!box.hidden){const b=box.querySelector('button');if(b){e.preventDefault();b.focus();}}
+    if(e.key==='Enter'&&data){e.preventDefault();const found=matches(input.value,filtered());const p=resolve(id)||(found.length===1?found[0]:undefined);if(p)selectPlayer(id,p);else showResults(id);}
+  });
+  box.addEventListener('keydown',e=>{if(e.key==='Escape'){input.focus();closeResults(id);}if(e.key==='ArrowDown'||e.key==='ArrowUp'){const buttons=[...box.querySelectorAll('button')],i=buttons.indexOf(document.activeElement);if(i>=0){e.preventDefault();const next=i+(e.key==='ArrowDown'?1:-1);if(next<0)input.focus();else buttons[Math.min(next,buttons.length-1)].focus();}}});
+  document.addEventListener('click',e=>{if(!input.contains(e.target)&&!box.contains(e.target))closeResults(id);});
+}
 function playerCard(p){if(!p)return '<div class="player muted">Select a player from the search suggestions.</div>';let s=score(p),hist=p.history||[],max=Math.max(1,...hist.map(h=>h[fmt()]));return `<article class="player"><h3>${esc(p.name)}</h3><small>${esc(p.position)} · ${esc(p.team)} vs ${esc(p.opponent||'—')}</small><div class="points">${num(s?.points)}</div><small>${s?`Approx. range ${num(s.low)}–${num(s.high)} · ${esc(s.model)}`:esc(p.kickoff&&Date.parse(p.kickoff)<=Date.now()?'Game started / locked':p.status)}</small><p><small>Injury: ${esc(p.injury)} · ${esc(p.kickoff&&Date.parse(p.kickoff)<=Date.now()?'Game started / locked':p.status)}</small></p><small>Last ${hist.length} games</small><div class="history">${hist.map(h=>`<div title="${esc(h.season)} W${esc(h.week)}: ${num(h[fmt()])}"><i style="height:${Math.max(2,Math.min(48,48*h[fmt()]/max))}px"></i>${h.week}</div>`).join('')}</div></article>`;}
-function compare(){if(!data)return;let a=lookup.get($('a').value),b=lookup.get($('b').value),x=score(a),y=score(b);$('cards').innerHTML=playerCard(a)+playerCard(b);$('recommendation').textContent=a&&b&&a.id===b.id?'Choose two different players.':x&&y?(Math.abs(x.points-y.points)<.05?'Even projection — check availability and risk.':`Start ${x.points>y.points?a.name:b.name} · +${num(Math.abs(x.points-y.points))} projected points`):'Select two players with available projections.';let stats=[['Targets','targets'],['Rushing attempts','carries'],['Receptions','receptions'],['Receiving yards','receiving_yards'],['Rushing yards','rushing_yards'],['Receiving TDs','receiving_tds'],['Rushing TDs','rushing_tds'],['Pass attempts','attempts'],['Completions','completions'],['Passing yards','passing_yards'],['Passing TDs','passing_tds'],['Interceptions','interceptions']];$('comparison').innerHTML=a&&b?`<div class="tablewrap"><table><thead><tr><th>Per game (last 3 / season)</th><th>${esc(a.name)}</th><th>${esc(b.name)}</th></tr></thead><tbody>${stats.map(([n,k])=>`<tr><td>${n}</td><td>${num(a.stats?.[k])} / ${num(a.season_stats?.[k])}</td><td>${num(b.stats?.[k])} / ${num(b.season_stats?.[k])}</td></tr>`).join('')}<tr><td>Opponent PPR allowed / game to position</td><td>${num(a.def_allowed)}</td><td>${num(b.def_allowed)}</td></tr><tr><td>Neural network projection</td><td>${num(x?.neural)}</td><td>${num(y?.neural)}</td></tr></tbody></table></div>`:'';save();}
-function rankings(){let q=$('filter').value.toLowerCase();$('rankings').innerHTML=filtered().filter(p=>score(p)&&label(p).toLowerCase().includes(q)).sort((a,b)=>score(b).points-score(a).points).slice(0,100).map(p=>`<tr><td><strong>${esc(p.name)}</strong><br><small>${esc(p.team)} ${esc(p.position)}</small></td><td>${esc(p.opponent||'—')}</td><td>${num(score(p).points)}</td><td>${esc(p.injury)}</td></tr>`).join('')||'<tr><td colspan="4">No matching projections.</td></tr>';}
+function compare(){if(!data)return;let a=resolve('a'),b=resolve('b'),x=score(a),y=score(b);$('cards').innerHTML=playerCard(a)+playerCard(b);$('recommendation').textContent=a&&b&&a.id===b.id?'Choose two different players.':x&&y?(Math.abs(x.points-y.points)<.05?'Even projection — check availability and risk.':`Start ${x.points>y.points?a.name:b.name} · +${num(Math.abs(x.points-y.points))} projected points`):'Select two players with available projections.';let stats=[['Targets','targets'],['Rushing attempts','carries'],['Receptions','receptions'],['Receiving yards','receiving_yards'],['Rushing yards','rushing_yards'],['Receiving TDs','receiving_tds'],['Rushing TDs','rushing_tds'],['Pass attempts','attempts'],['Completions','completions'],['Passing yards','passing_yards'],['Passing TDs','passing_tds'],['Interceptions','interceptions']];$('comparison').innerHTML=a&&b?`<div class="tablewrap"><table><thead><tr><th>Per game (last 3 / season)</th><th>${esc(a.name)}</th><th>${esc(b.name)}</th></tr></thead><tbody>${stats.map(([n,k])=>`<tr><td>${n}</td><td>${num(a.stats?.[k])} / ${num(a.season_stats?.[k])}</td><td>${num(b.stats?.[k])} / ${num(b.season_stats?.[k])}</td></tr>`).join('')}<tr><td>Opponent PPR allowed / game to position</td><td>${num(a.def_allowed)}</td><td>${num(b.def_allowed)}</td></tr><tr><td>Neural network projection</td><td>${num(x?.neural)}</td><td>${num(y?.neural)}</td></tr></tbody></table></div>`:'';save();}
+function rankings(){let q=$('filter').value;const candidates=normalize(q)?matches(q,filtered()):filtered();$('rankings').innerHTML=candidates.filter(p=>score(p)).sort((a,b)=>score(b).points-score(a).points).slice(0,100).map(p=>`<tr><td><strong>${esc(p.name)}</strong><br><small>${esc(p.team)} ${esc(p.position)}</small></td><td>${esc(p.opponent||'—')}</td><td>${num(score(p).points)}</td><td>${esc(p.injury)}</td></tr>`).join('')||'<tr><td colspan="4">No matching projections.</td></tr>';}
 function monitor(){let m=data.meta,e=data.evaluation;let dates=[['Player statistics',m.stats_updated],['Neural network trained',m.trained],['Historical evaluation',m.evaluated],['Injury feed checked successfully',m.injuries_updated],['Predictions',m.predictions_updated]];$('timestamps').innerHTML=dates.map(([n,v])=>`<div class="time"><strong>${n}</strong>${esc(time(v))}</div>`).join('');$('metrics').innerHTML=`<p class="muted">Holdout: ${Math.floor(e.cutoff/100)} W${e.cutoff%100} through ${Math.floor(e.through/100)} W${e.through%100} · ${e.training_rows.toLocaleString()} training examples</p><table><thead><tr><th>Position</th><th>Neural MAE</th><th>Baseline MAE</th><th>Selected</th><th>Samples</th></tr></thead><tbody>${Object.entries(e.metrics).map(([p,v])=>{let z=v[fmt()];return `<tr><td>${esc(p)}</td><td>${num(z.neural_mae)}</td><td>${num(z.baseline_mae)}</td><td>${esc(z.selected)}</td><td>${z.samples}</td></tr>`}).join('')}</tbody></table>`;}
-function render(){options();compare();rankings();monitor();}
+function render(){options();compare();rankings();monitor();for(const id of ['a','b'])if(!$(id+'-results').hidden||document.activeElement===$(id))showResults(id);}
 async function load(){try{let r=await fetch('data.json?'+Date.now(),{cache:'no-store'});if(!r.ok)throw Error('Data not published');data=await r.json();$('week').textContent=data.week?`${data.season} · Week ${data.week}`:'No upcoming regular-season games';let warnings=[];if(data.meta.injury_warning)warnings.push(data.meta.injury_warning);if(Date.now()-Date.parse(data.meta.predictions_updated)>4*3600000)warnings.push('Predictions are more than 4 hours old.');if(Date.now()-Date.parse(data.meta.stats_updated)>30*3600000)warnings.push('Statistics are more than 30 hours old.');if(Date.now()-Date.parse(data.meta.injuries_updated)>4*3600000)warnings.push('Injury report is more than 4 hours old.');$('notice').textContent=warnings.join(' ');if(data.repository)$('train').href=`https://github.com/${data.repository}/actions/workflows/update.yml`;render();}catch(e){$('notice').textContent='Could not load projections. Run the GitHub workflow (Daily) to publish the first dataset, or check your internet connection.';}}
-restore();for(const id of ['format','pos','a','b'])$(id).addEventListener(id==='a'||id==='b'?'input':'change',()=>{if(data){if(id==='a'||id==='b')compare();else render();}});$('filter').addEventListener('input',()=>{if(data)rankings()});$('reload').addEventListener('click',load);load();setInterval(load,5*60*1000);
+restore();wireSearch('a');wireSearch('b');for(const id of ['format','pos'])$(id).addEventListener('change',()=>{if(data)render();});$('filter').addEventListener('input',()=>{if(data)rankings()});$('reload').addEventListener('click',load);load();setInterval(load,5*60*1000);
