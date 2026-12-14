@@ -63,6 +63,16 @@ jobs:
         run: |
           python scripts/phase2.py --smoke
           python scripts/phase2.py
+      - name: Phase 3 utilization and GRU training benchmark (CPU)
+        if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.mode == 'daily') || (github.event_name == 'schedule' && github.event.schedule == '17 12 * * *')
+        timeout-minutes: 15
+        continue-on-error: true
+        env:
+          OPENBLAS_NUM_THREADS: '2'
+          OMP_NUM_THREADS: '2'
+        run: |
+          python scripts/phase3.py --smoke
+          python scripts/phase3.py
       - name: Publish latest successful benchmark
         run: |
           python - <<'PY'
@@ -76,6 +86,9 @@ jobs:
           q=Path('.state/phase2.json')
           if q.exists():
               d['phase2']=json.loads(q.read_text())
+          r=Path('.state/phase3.json')
+          if r.exists():
+              d['phase3']=json.loads(r.read_text())
           p.write_text(json.dumps(d,separators=(',',':'),allow_nan=False))
           PY
       - uses: actions/cache/save@v4
