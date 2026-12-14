@@ -241,19 +241,23 @@ def projections(h,games,roster,injuries,meta):
         record['week']=week; record['score_type']='unavailable'
         record['home']=bool(game[2]) if game else None
         record['external']=external.get(id,{})
+        record['pregame_scores']=weekly.frozen_scores(archive,period,id,record['kickoff'])
         if hist is not None and len(hist):
             record['stats']={s:round(float(hist.tail(3)[s].mean()),2) for s in STATS}; record['season_stats']={s:round(float(hist[hist.season==season][s].mean()),2) for s in STATS} if (hist.season==season).any() else {}
             record['history']=[{'season':int(x.season),'week':int(x.week),'standard':float(x.fantasy_points),'half':float((x.fantasy_points+x.fantasy_points_ppr)/2),'ppr':float(x.fantasy_points_ppr)} for x in hist.tail(8).itertuples()]
         record['roster_source']=r.get('source','')
         if id in actuals:
-            a=actuals[id]; record['team']=a.team; record['opponent']=a.opponent_team; record['score_type']='actual'; record['status']='Final / actual points'; record['scores']={f:{'points':round(float(v),2),'model':'actual'} for f,v in zip(FORMATS,[a.fantasy_points,(a.fantasy_points+a.fantasy_points_ppr)/2,a.fantasy_points_ppr])}; continue
+            a=actuals[id]; record['team']=a.team; record['opponent']=a.opponent_team;
+            if pd.notna(a.kickoff):
+                record['kickoff']=a.kickoff.isoformat(); record['pregame_scores']=weekly.frozen_scores(archive,period,id,record['kickoff'])
+             record['score_type']='actual'; record['status']='Final / actual points'; record['scores']={f:{'points':round(float(v),2),'model':'actual'} for f,v in zip(FORMATS,[a.fantasy_points,(a.fantasy_points+a.fantasy_points_ppr)/2,a.fantasy_points_ppr])}; continue
         if not r.get('team_verified',True):
             if r.get('source')!='stats' or r.get('last_period',0)//100!=season or period-r.get('last_period',0)>3:
                 record['status']='Current team unconfirmed'; continue
             record['status']='Team inferred from recent game'
         if not game: record['status']='Bye / no scheduled game'; continue
         if pd.isna(game[0].kickoff) or game[0].kickoff<=NOW:
-            record['status']='Game locked — final player stats pending' if pd.notna(game[0].home_score) and pd.notna(game[0].away_score) else 'Game started / in progress'; record['score_type']='pending'; continue
+            record['status']='Game locked — final player stats pending' if pd.notna(game[0].home_score) and pd.notna(game[0].away_score) else 'Game started / in progress'; record['score_type']='pending'; record['scores']=record['pregame_scores']; continue
         if hist is None or hist.empty:
             if record['external'] and injury_factor(status)>0:
                 record['scores']={f:{'points':v,'model':'Sleeper only','external':v,'external_weight':1} for f,v in record['external'].items()}; record['score_type']='projected'; record['status']='External projection only — insufficient own history'

@@ -78,15 +78,27 @@ def save_forecasts(state,archive,rows,season,week,now):
     for r in rows:
         if r.get('score_type')!='projected' or not r.get('kickoff') or pd.Timestamp(r['kickoff'])<=now:continue
         for f,s in r['scores'].items():
-            if 'own' not in s:continue
-            archive[f'{period}:{r["id"]}:{f}']={'period':period,'id':r['id'],'position':r['position'],'format':f,'own':s['own'],'external':s.get('external'),'blend':s['points'],'captured':now.isoformat(),'kickoff':r['kickoff']}
+            if not math.isfinite(s.get('points',float('nan'))):continue
+            archive[f'{period}:{r["id"]}:{f}']={'period':period,'id':r['id'],'position':r['position'],'format':f,'own':s.get('own'),'external':s.get('external'),'blend':s['points'],'captured':now.isoformat(),'kickoff':r['kickoff'],'score':s}
     archive={k:v for k,v in archive.items() if v['period']>=period-300}
     (state/'forecast_archive.json').write_text(json.dumps(archive,allow_nan=False,separators=(',',':')))
+def frozen_scores(archive,period,player_id,kickoff):
+    if not kickoff:return {}
+    result={}
+    for f in FORMATS:
+        r=archive.get(f'{period}:{player_id}:{f}')
+        if not r:continue
+        try:
+            if pd.Timestamp(r['captured'])>=pd.Timestamp(kickoff):continue
+            s=dict(r.get('score') or {'points':r['blend'],'model':'Archived pregame','own':r.get('own'),'external':r.get('external')})
+            s['captured']=r['captured'];result[f]=s
+        except (KeyError,ValueError,TypeError):continue
+    return result
 def evaluate_archive(archive,h):
     actual={(int(r.period),str(r.player_id)):r for r in h.itertuples()}; groups={}
     for r in archive.values():
         a=actual.get((r['period'],r['id']))
-        if a is None or r.get('external') is None:continue
+        if a is None or r.get('external') is None or r.get('own') is None:continue
         f=r['format'];y=float(a.fantasy_points if f=='standard' else a.fantasy_points_ppr if f=='ppr' else (a.fantasy_points+a.fantasy_points_ppr)/2)
         if not math.isfinite(y):continue
         groups.setdefault((r['position'],f),[]).append((r['period'],abs(r['own']-y),abs(r['external']-y),abs(r['blend']-y)))
