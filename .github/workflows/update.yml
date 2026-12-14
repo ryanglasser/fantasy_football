@@ -53,6 +53,16 @@ jobs:
           pip install --index-url https://download.pytorch.org/whl/cpu torch==2.6.0
           python scripts/benchmark.py --smoke
           python scripts/benchmark.py
+      - name: Phase 2 shared neural network benchmark (CPU)
+        if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.mode == 'daily') || (github.event_name == 'schedule' && github.event.schedule == '17 12 * * *')
+        timeout-minutes: 20
+        continue-on-error: true
+        env:
+          OPENBLAS_NUM_THREADS: '2'
+          OMP_NUM_THREADS: '2'
+        run: |
+          python scripts/phase2.py --smoke
+          python scripts/phase2.py
       - name: Publish latest successful benchmark
         run: |
           python - <<'PY'
@@ -63,7 +73,10 @@ jobs:
           d=json.loads(p.read_text())
           if b.exists():
               d['benchmark']=json.loads(b.read_text())
-              p.write_text(json.dumps(d,separators=(',',':'),allow_nan=False))
+          q=Path('.state/phase2.json')
+          if q.exists():
+              d['phase2']=json.loads(q.read_text())
+          p.write_text(json.dumps(d,separators=(',',':'),allow_nan=False))
           PY
       - uses: actions/cache/save@v4
         with:
